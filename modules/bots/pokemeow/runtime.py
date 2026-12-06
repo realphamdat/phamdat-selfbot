@@ -93,6 +93,7 @@ def start_macro():
     for client in clients:
         if not client.is_banned:
             client.is_blocked = False
+            client.fish_disabled = False
             client.broke_balls.clear()
         client.macro_enabled = True
     if clients:

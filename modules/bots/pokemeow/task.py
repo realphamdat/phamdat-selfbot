@@ -124,11 +124,13 @@ class TaskManager:
     async def _loop_fish(self):
         try:
             while self._running:
-                if self.client.can_run():
+                if self.client.can_run() and not self.client.fish_disabled:
                     try:
                         await Fish.run(self.client)
                     except Exception:
                         self.client.logger.exception('Fish error')
+                    if self.client.fish_disabled:
+                        continue
                     remaining = self.client.cooldown_fish - time.time()
                     await asyncio.sleep(max(0.5, remaining))
                 else:

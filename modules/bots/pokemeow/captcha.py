@@ -4,9 +4,9 @@ import re
 
 from modules.utils import cache, ws
 from modules.utils.logger import format_duration
-from modules.utils.onnx import OnnxSolver
+from modules.utils.yolo import YoloSolver
 
-_solver = OnnxSolver('assets/pokemeow/captcha.onnx', '0123456789', 320, 0.35)
+_solver = YoloSolver('assets/pokemeow/captcha.pt', size=640, conf=0.25, iou=0.45)
 
 
 class Captcha:
@@ -165,7 +165,7 @@ class Captcha:
             try:
                 answer = await _solver.solve(image_url, max_count=6)
             except Exception:
-                client.logger.exception('ONNX captcha solver error')
+                client.logger.exception('Captcha solver error')
                 return
 
             if not answer:

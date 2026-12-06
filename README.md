@@ -243,7 +243,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
             "ids": [123456789],
             "cooldown": { "min": 300, "max": 600 }
         },
-        "captcha": { "solve": true, "attempt": 4 },
+        "captcha": { "solve": true, "attempt": 3 },
         "pokemon": { "Crystal Onix": "masterball" }
     }
 }
@@ -255,7 +255,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 |-----|------|---------|---------|
 | `prefix` | String | `";"` | Prefix for PokeMeow commands |
 | `channel` | Object | `{"ids": [], "cooldown": {"min": 300, "max": 600}}` | Working channels and rotation timer |
-| `captcha` | Object | `{"solve": true, "attempt": 4}` | Local ONNX auto-solver switch and max attempts per captcha |
+| `captcha` | Object | `{"solve": true, "attempt": 3}` | Local ONNX auto-solver switch and max attempts per captcha |
 | `vote` | Boolean | `true` | Vote PokeMeow on top.gg |
 | `daily` | Boolean | `true` | Claim `;daily` |
 | `catchbot` | Boolean | `true` | Claim and restart `;cb` |
@@ -321,7 +321,7 @@ Matching cards are ranked by `character.txt` first, `series.txt` second and `fil
 Completes Discord quests (watch a video, play on desktop, stream, play an activity). This is separate from the OwO `quest` key - it targets Discord's own quest system over HTTP without opening a gateway connection. `modules/extensions/quest/main.py` can also be run standalone.
 
 ```txt
-# 1 token per 1 line
+# 1 token per line
 TOKEN_A
 TOKEN_B
 ```
@@ -335,7 +335,7 @@ There is nothing else to configure.
 Votes for any bot on top.gg. Unlike the per-bot `vote` option inside OwO, PokeMeow and Karuta, this file lets any token vote for any bot ID. Chrome for Testing is required.
 
 ```txt
-# 1 token + 1 bot id per 1 line
+# 1 token + 1 bot id per line
 TOKEN_A 408785106942164992
 TOKEN_B 664508672713424926
 ```

@@ -42,7 +42,7 @@ class Fish:
 
     @staticmethod
     async def run(client):
-        if not client.can_run() or time.time() < client.cooldown_fish:
+        if not client.can_run() or client.fish_disabled or time.time() < client.cooldown_fish:
             return
         if not client.current_channel:
             return
@@ -50,7 +50,7 @@ class Fish:
         fishes = _load_fishes()
 
         async with client._action_lock:
-            if not client.can_run() or time.time() < client.cooldown_fish or not client.current_channel:
+            if not client.can_run() or client.fish_disabled or time.time() < client.cooldown_fish or not client.current_channel:
                 return
 
             channel = client.current_channel
@@ -70,6 +70,10 @@ class Fish:
 
             lower = Fish._message_text(message).lower()
             if 'captcha' in lower:
+                return
+            if 'you do not have a fishing rod' in lower:
+                client.fish_disabled = True
+                client.logger.warning('No fishing rod, fishing disabled')
                 return
             if 'out of balls' in lower:
                 client.logger.warning('Out of balls, restocking from shop')
@@ -94,7 +98,7 @@ class Fish:
                             and getattr(raw_event, 'message', None) is not None
                             and any(
                                 keyword in Fish._message_text(raw_event.message).lower()
-                                for keyword in ('bite', 'nibble', 'got away', 'click the', 'captcha', 'out of balls')
+                                for keyword in ('bite', 'nibble', 'got away', 'click the', 'captcha', 'out of balls', 'fishing rod')
                             )
                         ),
                         timeout=20,
@@ -106,6 +110,10 @@ class Fish:
                     return
 
             if 'captcha' in lower:
+                return
+            if 'you do not have a fishing rod' in lower:
+                client.fish_disabled = True
+                client.logger.warning('No fishing rod, fishing disabled')
                 return
             if 'out of balls' in lower:
                 client.logger.warning('Out of balls, restocking from shop')

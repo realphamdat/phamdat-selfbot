@@ -140,7 +140,7 @@ def setup_logging():
 
     for noisy_name in ('werkzeug', 'engineio', 'socketio', 'discord'):
         noisy_logger = logging.getLogger(noisy_name)
-        noisy_logger.setLevel(logging.ERROR)
+        noisy_logger.setLevel(logging.CRITICAL + 1)
         noisy_logger.propagate = True
 
     return handler

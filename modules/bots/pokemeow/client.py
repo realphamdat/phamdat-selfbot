@@ -40,6 +40,7 @@ class PokeMeowClient(discord.Client):
         self.paused = False
         self.is_blocked = False
         self.is_banned = False
+        self.fish_disabled = False
 
         self.reset_at = 0
         self.last_command_at = 0.0
