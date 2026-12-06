@@ -79,7 +79,7 @@ pip install -r requirements.txt
 
 **Add your data**
 
-Put your settings and tokens into the `data/` folder first - this is covered in [SETUP](#setup). The tool reads these files when it starts.
+Put your settings and tokens into the `data/` folder first - this is covered in [SETUP](#setup). The tool reads these files when it starts, or you can edit them directly from the **Data** tab on the web UI.
 
 **Run**
 
@@ -93,21 +93,22 @@ The tool starts a local web page. Open `http://localhost:2010` in your browser t
 
 ## SETUP
 
-Everything lives in the `data/` folder. Edit the files, then press **Start** on the web UI - every start reloads all accounts from disk. Fill a file to turn its module on, empty it to turn it off.
+Everything lives in the `data/` folder, split into `data/bots/` and `data/extensions/` alongside `data/settings.json` and `data/caches.json`. Edit the files, then press **Start** on the web UI - any changes saved on disk are loaded automatically. Fill a file to turn its module on, leave the sample placeholder or empty it to keep it off.
 
 <details>
 <summary><b>MODULES & MULTI-ACCOUNT</b></summary>
 
-| Module | Kind | File | Purpose |
+| Module | Kind | Path | Purpose |
 |--------|------|------|---------|
-| OwO | Bot | `owo.json` | Full OwO farm (daily, quests, hunt, gamble...) |
-| Quest | Extension | `quest.txt` | Discord quest auto-completer |
-| Top.gg | Extension | `topgg.txt` | Top.gg voter |
-| Command | Extension | `command.txt` | Multi-account command runner |
+| OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
+| PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
+| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, OCR filter, grab and chat loop |
+| Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
+| Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
 
 Each module reads only its own file - list an account in each file where you want it to work.
 
-In `owo.json` the top-level key is a Discord account token - each key is one account. Add a key to add an account, delete it to remove one.
+In `owo.json` and `pokemeow.json`, each top-level key is a Discord account token - one key per account. Replace the sample `"token"` key with your real token, add another key to add an account, or delete a key to remove one.
 
 ```json
 {
@@ -116,7 +117,9 @@ In `owo.json` the top-level key is a Discord account token - each key is one acc
 }
 ```
 
-The plain-text files take one entry per line, `#` starts a comment.
+Karuta shares one config in `data/bots/karuta.json` across a pool of accounts listed in `data/bots/karuta/token.txt` (one token per line).
+
+Plain-text files take one entry per line, and `#` starts a comment.
 
 **Data types** (JSON files)
 
@@ -130,21 +133,25 @@ The plain-text files take one entry per line, `#` starts a comment.
 
 **Rules to know**
 
-- A key you leave out keeps its **default** value. A minimal account is just `"YOUR_TOKEN": {}`.
-- Use a **list** to allow several IDs (channels, ...). Use a plain number for a single ID.
-- `settings.json` is **global** and is not keyed by token. `caches.json` is written by the tool - do not edit it.
+- A key you leave out keeps its **default** value. A minimal account is just `"YOUR_TOKEN": {"channel": {"ids": [123456789]}}`.
+- Use a **list** to allow several IDs (`ids`, `spam`). Use a plain number for a single ID (`drop`).
+- `data/settings.json` is **global** and is not keyed by token. `data/caches.json` is managed by the tool - do not edit it.
 
 </details>
 <details>
-<summary><b>OwO</b>  -  Bot  -  <code>data/owo.json</code></summary>
+<summary><b>OwO</b>  -  Bot  -  <code>data/bots/owo.json</code></summary>
 
-The full OwO farm: hunt, battle, daily, quests, huntbot, giveaway, boss, gems and gambling.
+The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling and local ONNX image captcha solving.
 
 ```json
 {
     "YOUR_TOKEN": {
         "prefix": "owo",
-        "channels_id": [123456789],
+        "solve_image_captcha": true,
+        "channel": {
+            "ids": [123456789],
+            "cooldown": { "min": 300, "max": 600 }
+        },
         "daily": true,
         "spam": { "hunt": true, "battle": true }
     }
@@ -155,28 +162,27 @@ The full OwO farm: hunt, battle, daily, quests, huntbot, giveaway, boss, gems an
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `prefix` | String | `owo` | Prefix for every OwO command |
+| `prefix` | String | `"owo"` | Prefix for every OwO command |
 | `check_status` | Boolean | `true` | Pause the account if OwO seems offline |
-| `channels_id` | List | `[]` | Channels this account can work in |
-| `changing_channel` | Object | *(below)* | When to switch between channels |
-| `checklist` | Boolean | `true` | Complete OwO checklist |
+| `solve_image_captcha` | Boolean | `true` | Attempt local ONNX auto-solve on image captchas (still shown on web UI) |
+| `channel` | Object | *(below)* | Working channels and rotation timer |
+| `checklist` | Boolean | `true` | Complete OwO daily and weekly checklists |
 | `quest` | Boolean | `true` | Complete OwO quests |
-| `vote` | Boolean | `true` | Vote OwO in top.gg |
+| `vote` | Boolean | `true` | Vote OwO on top.gg |
 | `daily` | Boolean | `true` | Claim the daily reward |
 | `boss` | Boolean | `true` | Join guild boss battles |
-| `huntbot` | Boolean | `true` | Claim huntbot rewards and submit passwords |
+| `huntbot` | Boolean | `true` | Claim huntbot rewards and submit solved passwords |
 | `giveaway` | Boolean | `true` | Join giveaways |
 | `spam` | Object | *(below)* | The hunt / battle / owo loop |
-| `gem` | Object | *(below)* | Gem usage and opening inventory |
+| `gem` | Object | *(below)* | Gem usage and double-time glitch |
 | `gamble` | Object | *(below)* | Gambling games |
 
-**changing_channel** - needs more than one channel in `channels_id`:
+**channel** - rotates automatically when `ids` has more than one channel:
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `when_mentioned` | Boolean | `true` | Switch channel when the account is mentioned |
-| `when_challenge` | Boolean | `true` | Switch channel after a battle challenge |
-| `after_elapsed_time` | Object | `{"min": 300, "max": 600}` | Switch after a random time (seconds) |
+| `ids` | List | `[]` | Channel IDs this account can work in |
+| `cooldown` | Object | `{"min": 300, "max": 600}` | Time before switching to another channel (seconds) |
 
 **spam** - the XP loop:
 
@@ -192,26 +198,17 @@ The full OwO farm: hunt, battle, daily, quests, huntbot, giveaway, boss, gems an
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `use` | Boolean | `false` | Auto-use a gem when the account gains one |
-| `couple` | Boolean | `true` | Use the couple gem combo |
-| `best` | Boolean | `false` | With `use`, use the highest-tier gem |
-| `star` | Boolean | `false` | Also use the star gem |
-| `glitch` | Boolean | `true` | Check the double-time glitch |
-| `openning` | Object | *(below)* | Auto-open items in the inventory |
-
-**openning** (inside `gem`):
-
-| Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `box` | Boolean | `true` | Open lootboxes |
-| `crate` | Boolean | `true` | Open crates |
-| `flootbox` | Boolean | `false` | Open the special flootboxes |
+| `use` | Boolean | `false` | Auto-use gems when active gems run out |
+| `couple` | Boolean | `true` | Equip a matching set of gems together |
+| `best` | Boolean | `false` | Pick the highest-tier gem instead of the lowest |
+| `star` | Boolean | `false` | Also equip star gems |
+| `glitch` | Boolean | `true` | Check and farm during the double-time glitch |
 
 **gamble**:
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `lottery` | Object | *(below)* | Lottery |
+| `lottery` | Object | `{"mode": false, "amount": 1}` | Daily lottery submission |
 | `slot` | Object | *(below)* | Slot machine |
 | `coinflip` | Object | *(below)* | Coin flip |
 | `blackjack` | Object | *(below)* | Blackjack |
@@ -228,18 +225,103 @@ Each game has a `mode` switch (default `false`) to turn it on. All games are off
 | blackjack | false | 1 | 2 | 250000 |
 | highlow | false | 10 | 2 | 250000 |
 
-For every game: `bet` is the base bet (highlow is forced to a minimum of 10), `rate` multiplies the next bet after a loss and `max` is the highest bet allowed. `lottery` uses `amount` (default `1`) - its tickets per daily reset.
+For every game: `bet` is the base bet (highlow is forced to a minimum of 10), `rate` multiplies the next bet after a loss and `max` caps the bet before resetting to base. `lottery` uses `amount` (default `1`) per daily reset.
 
-When **two or more** accounts are set up, friend quests (battle, cookie, pray, curse, action) are solved by the other accounts automatically.
+When **two or more** accounts are set up, friend quests (battle, cookie, pray, curse, action) are coordinated across your accounts automatically.
 
 </details>
 <details>
-<summary><b>Quest</b>  -  Extension  -  <code>data/quest.txt</code></summary>
+<summary><b>PokeMeow</b>  -  Bot  -  <code>data/bots/pokemeow.json</code></summary>
 
-Completes Discord quests (watch a video, play on desktop, stream, play an activity). This is a different thing from the OwO `quest` key above - it is for Discord's own quest system. It talks to Discord's HTTP API directly, so it does not use the bot gateway. All tokens run together.
+Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name override, restocks empty balls from the shop, claims `;daily`, runs `;cb` and solves numeric captchas locally via ONNX with live web UI fallback.
+
+```json
+{
+    "YOUR_TOKEN": {
+        "prefix": ";",
+        "channel": {
+            "ids": [123456789],
+            "cooldown": { "min": 300, "max": 600 }
+        },
+        "captcha": { "solve": true, "attempt": 4 },
+        "pokemon": { "Crystal Onix": "masterball" }
+    }
+}
+```
+
+**Top level**
+
+| Key | Type | Default | Purpose |
+|-----|------|---------|---------|
+| `prefix` | String | `";"` | Prefix for PokeMeow commands |
+| `channel` | Object | `{"ids": [], "cooldown": {"min": 300, "max": 600}}` | Working channels and rotation timer |
+| `captcha` | Object | `{"solve": true, "attempt": 4}` | Local ONNX auto-solver switch and max attempts per captcha |
+| `vote` | Boolean | `true` | Vote PokeMeow on top.gg |
+| `daily` | Boolean | `true` | Claim `;daily` |
+| `catchbot` | Boolean | `true` | Claim and restart `;cb` |
+| `hunt` | Object | `{"enabled": true, "cooldown": {"min": 8, "max": 11}}` | `;p` encounter loop |
+| `fish` | Object | `{"enabled": true, "cooldown": {"min": 21, "max": 24}}` | `;f` fishing loop |
+| `pokemon` | Object | `{}` | Per-Pokemon ball overrides (e.g. `{"Crystal Onix": "masterball"}`) |
+| `rarity` | Object | *(below)* | Ball rules for `hunt` and `fish` |
+| `buy` | Object | *(below)* | Shop restock amounts when a ball reaches `0` |
+
+**Ball names** (always write full names, never short aliases):
+`pokeball`, `greatball`, `ultraball`, `premierball`, `diveball`, `masterball`.
+
+**rarity**:
+- `rarity.hunt` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `shiny_event`, `shiny_full_odds`.
+- `rarity.fish` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `golden`.
+
+**buy** - restock count sent to `;shop buy <id> <amount>` when a ball hits `0` (`0` disables buying that ball):
+
+| Key | Default |
+|-----|---------|
+| `pokeball` | `50` |
+| `greatball` | `25` |
+| `ultraball` | `5` |
+| `masterball` | `1` |
+| `diveball` | `0` |
+
+</details>
+<details>
+<summary><b>Karuta</b>  -  Bot  -  <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
+
+Coordinates a pool of accounts to keep server activity flowing, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR, filter desirable cards and distribute grabs across ready accounts without sniping strangers' personal drops.
+
+**Files inside `data/bots/karuta/`**
+
+| File | Format | Purpose |
+|------|--------|---------|
+| `token.txt` | 1 token per line | Accounts in the Karuta pool |
+| `character.txt` | 1 name per line | Desired character names (highest priority) |
+| `series.txt` | 1 series per line | Desired series names (second priority) |
+
+**Config (`data/bots/karuta.json`)**
+
+| Key | Type | Default | Purpose |
+|-----|------|---------|---------|
+| `prefix` | String | `"k!"` | Prefix for Karuta commands |
+| `vote` | Boolean | `true` | Vote Karuta on top.gg for each account |
+| `channel.drop` | Number | `0` | Channel ID where accounts send `k!d` and watch drops |
+| `channel.spam` | List | `[]` | Channel IDs where accounts send lines from `assets/messages.txt` |
+| `spam.enabled` | Boolean | `true` | Turn chat activity messages on or off |
+| `spam.cooldown` | Object | `{"min": 10, "max": 20}` | Delay between chat messages (seconds) |
+| `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
+| `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
+| `filter.print` | Number | `1000` | Grab cards with print `<=` this number (`0` disables print filter) |
+| `filter.character` | Boolean | `true` | Match cards against `character.txt` |
+| `filter.series` | Boolean | `true` | Match cards against `series.txt` |
+
+Matching cards are ranked by `character.txt` first, `series.txt` second and `filter.print` third, breaking ties by lowest print number. On an account's own drop, the dropper gets first pick if its 10-minute grab cooldown is ready, and any remaining matching cards are assigned to other ready accounts. If no card matches the filter, the drop is skipped.
+
+</details>
+<details>
+<summary><b>Quest</b>  -  Extension  -  <code>data/extensions/quest.txt</code></summary>
+
+Completes Discord quests (watch a video, play on desktop, stream, play an activity). This is separate from the OwO `quest` key - it targets Discord's own quest system over HTTP without opening a gateway connection. `modules/extensions/quest/main.py` can also be run standalone.
 
 ```txt
-# one token per line
+# 1 token per 1 line
 TOKEN_A
 TOKEN_B
 ```
@@ -248,61 +330,25 @@ There is nothing else to configure.
 
 </details>
 <details>
-<summary><b>Top.gg</b>  -  Extension  -  <code>data/topgg.txt</code></summary>
+<summary><b>Top.gg</b>  -  Extension  -  <code>data/extensions/topgg.txt</code></summary>
 
-Votes for any bot on top.gg. This is a different thing from the OwO `vote` key above - that one votes the OwO bot with the account's own token, this one votes any bot id with any token. It opens Chrome for Testing for every vote, so the browser from the requirements is required.
+Votes for any bot on top.gg. Unlike the per-bot `vote` option inside OwO, PokeMeow and Karuta, this file lets any token vote for any bot ID. Chrome for Testing is required.
 
 ```txt
-# one token + one bot id per line
+# 1 token + 1 bot id per 1 line
 TOKEN_A 408785106942164992
-TOKEN_B 408785106942164992
+TOKEN_B 664508672713424926
 ```
 
-After a successful vote, the account waits for the top.gg cooldown before it votes again. There is nothing else to configure.
+After a successful vote, the account waits 12 hours before voting again.
 
 </details>
 <details>
-<summary><b>Command</b>  -  Extension  -  <code>data/command.txt</code></summary>
-
-Runs many accounts from one message. Each account listens to its listed owners; when an owner sends a message starting with one of the listed prefixes, every account under that owner executes the same command, staggered by a random 1-2 second delay so the sends do not look synchronized.
-
-```txt
-# TOKEN  owner_ids(comma separated)  prefixes(comma separated)
-TOKEN_A 111222333444555666,999888777666555444 !,.
-TOKEN_B 111222333444555666 .
-```
-
-Messages sent by your own configured accounts are ignored - always send commands from an account that is not listed in this file.
-
-The prefix can be a text prefix from the file **or a mention of the account itself** - both `<@USER_ID> say hello` and `<@!USER_ID> say hello` work, so you can just ping the account followed by the command.
-
-Commands (with your prefix, e.g. `!say hello`):
-
-| Command | Usage | Action |
-|---------|-------|--------|
-| `say` | `say [channel_id] <content>` | Send a message (current channel, or another channel by id) |
-| `reply` | `reply <target> <content>` | Reply to a specific message |
-| `edit` | `edit <target> <content>` | Edit your own message |
-| `delete` | `delete <target>` | Delete your own message |
-| `react` | `react <emoji> <target>` | Add a reaction |
-| `unreact` | `unreact <emoji> <target>` | Remove your reaction |
-| `click` | `click <target> [button]` | Click a button on a message (first one by default) |
-| `select` | `select <target> <option> [menu]` | Choose an option from a select menu |
-| `items` | `items <target>` | List the buttons and menus of a message to the terminal log |
-| `accounts` | `accounts` | Report account status to the terminal log |
-
-`<target>` is flexible: `.` = the newest message in the channel, a bare message id searches recent history, or use a jump link (`https://discord.com/channels/@me/123/456`) / `channelID-messageID` for any channel. Buttons and menus are matched by number, label or custom_id and are found inside nested components (action rows, containers, sections...) automatically.
-
-Examples: `!click .`, `!react 👍 .`, `!items .`, `!select . 2`
-
-</details>
-
-<details>
-<summary><b>settings.json</b>  -  Global</summary>
+<summary><b>settings.json</b>  -  Global  -  <code>data/settings.json</code></summary>
 
 Not keyed by token - one file for the whole tool. Optional.
 
-When any account hits a captcha, the web app already shows it. If `discord_webhook` is set, the tool also posts a Discord alert so you get pinged (for example at night).
+When any account hits a captcha, the web app already shows it. If `discord_webhook` is set to a valid webhook URL, the tool also posts a Discord alert so you get pinged.
 
 ```json
 {
@@ -328,7 +374,7 @@ Each alert sends your `content` mentions plus an embed titled **CAPTCHA DETECTED
 
 ### Tips
 
-- **Open the web UI from another device** on the same network: `http://<IP printed in terminal>:2010`.
+- **Open the web UI from another device** on the same network: `http://<IP shown in terminal>:2010`.
 - **Avoid using overly short or generic names** such as "bear", "pink", ".,;:?!@#$%^&*" or similar. These names are highly likely to overlap with other players, which can confuse the system during message recognition and may even cause serious errors. Choose a distinct, clear, and uncommon name instead. A name like "Phamdat" can still work if it is not commonly used, because the system relies on the name to accurately match bot replies.
 - **Do not attach too many accounts to the same channel**. Doing so can flood the message flow, reduce efficiency, and make the system less reliable. If it is unavoidable, proceed with caution and only when absolutely necessary.
 

@@ -1,19 +1,17 @@
 import asyncio
 import io
 import re
-import random
-import time
 
 import aiohttp
+import discord
 from PIL import Image
 
 from modules.utils import cache, ws
-from modules.utils.logger import get_logger
-from modules.utils.webhook import DiscordWebhook
-from modules.utils.data_store import read_json
+from modules.utils.component import Component
+from modules.utils.onnx import OnnxSolver
 from modules.bots.owo.oauth import CaptchaSolver
 
-logger = get_logger('owo_captcha')
+_solver = OnnxSolver('assets/owo/captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3)
 
 
 class Captcha:
@@ -23,103 +21,54 @@ class Captcha:
             return attachment.height
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-                async with session.get(attachment.url) as resp:
-                    data = await resp.read()
+                async with session.get(attachment.url) as response:
+                    data = await response.read()
                     return Image.open(io.BytesIO(data)).height
         except Exception:
             return 0
 
     @staticmethod
-    async def send_captcha(client, captcha_type, message_url, data, expires_in=600):
-        user = client.user
-        avatar_url = str(user.avatar.url) if user.avatar else f'https://cdn.discordapp.com/embed/avatars/{random.randint(0, 5)}.png'
-        created_at_ts = time.time()
-        created_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(created_at_ts))
-        expires_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(created_at_ts + expires_in))
-
-        payload = {
-            'id': f'{client.bot_name}_{user.id}',
-            'user_id': str(user.id),
-            'display_name': user.display_name,
-            'username': str(user.name),
-            'avatar_url': avatar_url,
-            'bot': client.bot_name,
-            'type': captcha_type,
-            'status': 'pending',
-            'answer': None,
-            'data': data,
-            'message_url': message_url,
-            'created_at': created_at,
-            'expires_at': expires_at,
-            'wrong_answers': [],
-        }
-
-        cache.add(client.bot_name, user.id, payload)
-        ws.emit('captcha_new', payload)
-        ws.emit('captcha_count', {'count': cache.count()})
-        ws.emit('notification', {
-            'title': f'Captcha [{client.bot_name}] - {user.display_name}',
-            'body': f'{captcha_type} captcha detected!',
-            'tag': f'captcha-{user.id}',
-        })
-        client.logger.info(f'Captcha sent to web ({captcha_type}) for {user.name}')
-
-        settings = read_json('data/settings.json', {}) or {}
-        if 'discord_webhook' in settings:
-            webhook = settings['discord_webhook']
-            await DiscordWebhook.send(
-                webhook_url=webhook.get('url', ''),
-                user_name=user.display_name,
-                user_avatar=avatar_url,
-                content=webhook.get('content', '@everyone @here'),
-                title='CAPTCHA DETECTED',
-                description=message_url,
-            )
+    async def _send_dm(client, text):
+        dm_channel = client.owo_bot.dm_channel or await client.owo_bot.create_dm()
+        await dm_channel.send(text)
 
     @staticmethod
     async def detect(client, message):
-        if not client.owo_bot:
-            return
-
         content = message.content
-        is_owo = message.author.id == client.owo_bot.id
+        lower = content.lower()
+        is_dm = isinstance(message.channel, discord.DMChannel) or (
+            client.owo_bot.dm_channel and message.channel.id == client.owo_bot.dm_channel.id
+        )
 
-        if client.captcha_pending and is_owo:
-            is_dm = client.owo_bot.dm_channel and message.channel.id == client.owo_bot.dm_channel.id
-            if is_dm:
-                if client.message_contains(message.content, any_of=['\U0001f44d', 'thumbsup']):
-                    await Captcha.mark_solved(client)
-                    return
+        if client.captcha_pending and is_dm:
+            if client.message_contains(lower, any_of=['\U0001f44d', 'thumbsup', 'verified that you are human', 'thank you! :3']):
+                await Captcha.mark_solved(client)
+                return
 
-                if '\U0001f6ab' in content and client._current_captcha_id:
-                    cache.add_wrong_answer(client.bot_name, client.user.id, client._current_answer)
-                    cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
-                    ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'wrong'})
-                    client._current_captcha_id = None
-                    client._current_answer = ''
-                    client.logger.info('Wrong answer recorded')
-                    return
+            if ('\U0001f6ab' in content or 'wrong verification code' in lower) and client._current_answer:
+                cache.add_wrong_answer(client.bot_name, client.user.id, client._current_answer)
+                cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
+                ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'wrong'})
+                client._current_captcha_id = None
+                client._current_answer = ''
+                client.logger.warning('Wrong captcha answer recorded')
+                return
 
-        if client.captcha_pending or not is_owo:
+        if client.captcha_pending:
             return
 
         clean = re.sub(r'[^0-9a-zA-Z]', '', content)
-        is_dm = client.owo_bot.dm_channel and message.channel.id == client.owo_bot.dm_channel.id
 
         is_image = (
             message.attachments
             and await Captcha.get_image_height(message.attachments[0]) <= 100
-            and (is_dm or f'**\u26a0\ufe0f | {client.user.name}**' in content)
+            and (is_dm or f'**\u26a0\ufe0f | {client.user.name}**' in content or client.user.mention in content)
         )
 
         is_hcaptcha = (
             client.user.mention in content
-            and hasattr(message, 'components') and message.components
-            and any(
-                'verify' in getattr(child, 'label', '').lower()
-                for row in message.components
-                for child in getattr(row, 'children', [])
-            )
+            and message.components
+            and any('verify' in (getattr(node, 'label', '') or '').lower() for node in Component.nodes(message))
         )
 
         if not (is_image or is_hcaptcha):
@@ -136,20 +85,34 @@ class Captcha:
     async def handle_image(client, message, clean):
         client.logger.warning('Image captcha detected')
         image_url = message.attachments[0].url if message.attachments else None
-        idx = clean.find('letter')
-        length = clean[idx - 1] if idx > 0 else '?'
+        match = re.search(r'(\d+)letter', clean, re.IGNORECASE)
+        count = int(match.group(1)) if match else 0
+        length = str(count) if count else '?'
 
-        await Captcha.send_captcha(
+        await cache.notify(
             client, 'image', message.jump_url,
             {'render_type': 'image_input', 'image_url': image_url, 'length': length},
+            expires_in=600,
         )
+
+        if client.config.get('solve_image_captcha') and image_url:
+            try:
+                answer = await _solver.solve(image_url, count)
+                if answer and (not count or len(answer) == count) and client.captcha_pending:
+                    client._current_captcha_id = f'{client.bot_name}_{client.user.id}'
+                    client._current_answer = answer
+                    await Captcha._send_dm(client, answer)
+                    client.logger.info(f'Auto-solved image captcha: {answer}')
+            except Exception:
+                client.logger.exception('Failed to auto-solve image captcha')
 
     @staticmethod
     async def handle_hcaptcha(client, message):
         client.logger.warning('hCaptcha detected')
-        await Captcha.send_captcha(
+        await cache.notify(
             client, 'hcaptcha', message.jump_url,
             {'render_type': 'widget', 'widget_provider': 'hcaptcha', 'sitekey': 'a6a1d5ce-612d-472d-8e37-7601408fbc09'},
+            expires_in=600,
         )
 
     @staticmethod
@@ -157,15 +120,13 @@ class Captcha:
         client.captcha_pending = False
         client._current_captcha_id = None
         client._current_answer = ''
-        cache.remove(client.bot_name, client.user.id)
-        ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'solved'})
-        ws.emit('captcha_count', {'count': cache.count()})
+        cache.resolve(client.bot_name, client.user.id, 'solved')
         client.logger.info('Captcha solved, resuming')
 
     @staticmethod
     async def process_pending(client):
-        pending = cache.list(client.bot_name)
-        account_pending = [c for c in pending if str(c.get('user_id', '')) == str(client.user.id)]
+        pending = cache.all(client.bot_name)
+        account_pending = [item for item in pending if str(item.get('user_id', '')) == str(client.user.id)]
         if not account_pending:
             return
 
@@ -174,9 +135,7 @@ class Captcha:
 
         for captcha in account_pending:
             if captcha.get('status') == 'solved' and captcha.get('answer'):
-                ok = await Captcha.handle_web_solve(client, captcha, captcha.get('answer'))
-                if ok:
-                    cache.remove(client.bot_name, client.user.id)
+                await Captcha.handle_web_solve(client, captcha, captcha.get('answer'))
 
     @staticmethod
     async def handle_web_solve(client, captcha, answer=None):
@@ -192,11 +151,11 @@ class Captcha:
                 client._current_captcha_id = captcha.get('id')
                 client._current_answer = answer
 
-                if client.owo_bot and client.owo_bot.dm_channel:
-                    await client.owo_bot.dm_channel.send(answer)
+                if client.owo_bot:
+                    await Captcha._send_dm(client, answer)
                     client.logger.info('Sent image captcha answer')
                     return True
-                client.logger.error('OWO DM channel not ready')
+                client.logger.error('OWO bot not ready')
             except Exception:
                 client.logger.exception('Failed to send image captcha answer')
             return False
@@ -223,6 +182,7 @@ class Captcha:
 
                 if success:
                     client.logger.info('hCaptcha verified via owobot.com')
+                    await Captcha.mark_solved(client)
                     return True
 
                 client.logger.warning(f'Verification attempt {attempt + 1}/3 failed')

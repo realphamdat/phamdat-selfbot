@@ -20,7 +20,6 @@ class TaskManager:
         self._tasks = []
         self._running = False
 
-
     async def start(self):
         if self._running:
             return
@@ -30,7 +29,8 @@ class TaskManager:
             self.client.interaction.ensure('cookie')
 
         todo = []
-        if self.client.config['channels_id'] and len(self.client.config['channels_id']) > 1:
+        channels = self.client.config['channel']['ids']
+        if channels and len(channels) > 1:
             todo.append(self._loop_channel)
         if self.client.config['checklist']:
             todo.append(self._loop_checklist)
@@ -82,10 +82,9 @@ class TaskManager:
     async def _loop_channel(self):
         try:
             while self._running:
-                channels = self.client.config['channels_id']
-                if self.client.can_run() and len(channels) > 1:
-                    changing_channel = self.client.config['changing_channel']
-                    cooldown = random.randint(int(changing_channel['after_elapsed_time']['min']), int(changing_channel['after_elapsed_time']['max']))
+                channel = self.client.config['channel']
+                if self.client.can_run() and len(channel['ids']) > 1:
+                    cooldown = random.randint(int(channel['cooldown']['min']), int(channel['cooldown']['max']))
                     self.client.logger.info(f'Next channel change in {datetime.timedelta(seconds=cooldown)}')
                     await asyncio.sleep(cooldown)
                     try:
@@ -226,7 +225,7 @@ class TaskManager:
         try:
             await self.client.wait_for(
                 'message',
-                check=lambda m: m.author.id == self.client.owo_bot.id,
+                check=lambda message: message.author.id == self.client.owo_bot.id,
                 timeout=5,
             )
             self.client.logger.info('OWO bot is online')

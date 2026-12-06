@@ -7,7 +7,8 @@ from modules.bots.owo.daily import Daily
 
 FLAGS = {'pray': 'pray', 'curse': 'curse', 'battle': 'battle_friend', 'action': 'action_you', 'cookie': 'cookie'}
 
-CD = {'pray': 300, 'curse': 300, 'battle': 15, 'action': 10}
+COOLDOWNS = {'pray': 300, 'curse': 300, 'battle': 15, 'action': 10}
+
 
 class Interaction:
     def __init__(self, clients):
@@ -77,10 +78,10 @@ class Interaction:
             await asyncio.sleep(5)
 
     def _ready(self, sender, kind):
-        return time.time() >= sender.interaction_cd.get(kind, 0)
+        return time.time() >= sender.interaction_cooldown.get(kind, 0)
 
     def _mark(self, sender, kind):
-        sender.interaction_cd[kind] = time.time() + CD[kind]
+        sender.interaction_cooldown[kind] = time.time() + COOLDOWNS[kind]
 
     def _command(self, kind, sender, target):
         if kind == 'battle':
@@ -116,7 +117,7 @@ class Interaction:
             sender.logger.info(f'Sent {command}')
             self._mark(sender, kind)
             if kind == 'cookie':
-                sender.cookie_cooldown = time.time() + Daily.reset_time(sender.cooldown_reset)
+                sender.cookie_cooldown = time.time() + Daily.reset_time(sender.reset_at)
                 await self._notice(sender)
             await asyncio.sleep(random.uniform(2, 5))
 
@@ -181,7 +182,7 @@ class Interaction:
                 if pending or (checklist and not unfetched):
                     if not senders:
                         client = next((c for c in self._clients if c is not None), None)
-                        wait = Daily.reset_time(client.cooldown_reset if client else 0)
+                        wait = Daily.reset_time(client.reset_at if client else 0)
                         await asyncio.sleep(wait)
                         continue
                     for sender in list(senders):
@@ -192,15 +193,14 @@ class Interaction:
                         helpers = [c for c in pending if c is not sender]
                         if not sender.cookie_available and not helpers:
                             continue
-                        partners = helpers or \
-                                   [c for c in self._clients if c is not sender and c.can_run()]
+                        partners = helpers or [c for c in self._clients if c is not sender and c.can_run()]
                         if not partners:
                             continue
                         partner = random.choice(partners)
                         command = f'{sender.prefix}cookie {partner.user.id}'
                         await sender.current_channel.send(command)
                         sender.logger.info(f'Sent {command}')
-                        sender.cookie_cooldown = time.time() + Daily.reset_time(sender.cooldown_reset)
+                        sender.cookie_cooldown = time.time() + Daily.reset_time(sender.reset_at)
                         await self._notice(sender)
                         await asyncio.sleep(random.uniform(2, 5))
                     await asyncio.sleep(30)

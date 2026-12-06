@@ -2,6 +2,7 @@ git+https://github.com/dolfies/discord.py-self.git
 aiohttp
 curl_cffi
 tzlocal
+tzdata
 discord_protos
 flask
 flask-socketio
@@ -9,4 +10,6 @@ requests
 brotli
 Pillow
 numpy
+onnxruntime
+easyocr
 DrissionPage

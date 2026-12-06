@@ -1,11 +1,12 @@
 import asyncio
+import collections
 import time
 
 import discord
 
 from modules.utils.logger import get_logger
 from modules.utils.data_store import read_lines, deep_merge
-from modules.bots.owo.defaults import OWO_DEFAULT_CONFIG
+from modules.bots.owo.default import OWO_DEFAULT_CONFIG
 from modules.bots.owo.channel import Channel
 from modules.bots.owo.captcha import Captcha
 from modules.bots.owo.task import TaskManager
@@ -18,7 +19,7 @@ from modules.bots.owo.gamble import Gamble
 
 
 class OWOClient(discord.Client):
-    OWO_BOT_ID = 408785106942164992
+    BOT_ID = 408785106942164992
 
     def __init__(self, token, config, clients, interaction):
         super().__init__(chunk_guilds_at_startup=False)
@@ -45,14 +46,14 @@ class OWOClient(discord.Client):
         self.cooldown_huntbot = 0
         self.cooldown_glitch = 0
         self.cooldown_lottery = 0
-        self.cooldown_reset = 0
+        self.reset_at = 0
 
         if self.config['checklist']:
             self.config['quest'] = self.config['vote'] = self.config['daily'] = self.config['boss'] = True
         self.checklist_spam = False
         self.cookie_available = False
         self.cookie_cooldown = 0
-        self.interaction_cd = {'pray': 0, 'curse': 0, 'battle': 0, 'action': 0}
+        self.interaction_cooldown = {'pray': 0, 'curse': 0, 'battle': 0, 'action': 0}
 
         self.doing_quest = False
         self.quest_fetched = False
@@ -72,6 +73,11 @@ class OWOClient(discord.Client):
         self.bet_highlow = int(self.config['gamble']['highlow']['bet'])
 
         self.ga_joined = set()
+        self.boss_joined = set()
+        self._gamble_seen = collections.deque(maxlen=200)
+        self._gem_lock = asyncio.Lock()
+        self._quest_lock = asyncio.Lock()
+
         self.block_battle = False
         self.no_gem = False
         self.no_gem_since = 0
@@ -94,7 +100,12 @@ class OWOClient(discord.Client):
         if not self.logger:
             self.logger = get_logger(self.user.name)
 
-        self.owo_bot = self.get_user(self.OWO_BOT_ID)
+        self.owo_bot = self.get_user(self.BOT_ID)
+        if not self.owo_bot:
+            try:
+                self.owo_bot = await self.fetch_user(self.BOT_ID)
+            except Exception:
+                self.owo_bot = None
         if not self.owo_bot:
             self.logger.critical('OWO bot not found, ensure the account shares a server with OWO')
             return
@@ -117,23 +128,20 @@ class OWOClient(discord.Client):
         await self.task_manager.start()
 
     async def on_message(self, message):
-        if not self.owo_bot:
+        if not self.owo_bot or message.author.id != self.owo_bot.id:
             return
 
-        if message.author.id == self.owo_bot.id:
-            self.last_owo_message_time = time.time()
-
+        self.last_owo_message_time = time.time()
         await Captcha.detect(self, message)
         Problem.check(self, message)
 
         if not self.can_run():
             return
 
-        changing_channel = self.config['changing_channel']
-        if changing_channel['when_mentioned']:
-            await Channel.change_when_mentioned(self, message)
-        if changing_channel['when_challenge'] or self.quest_flags.get('battle_friend'):
-            await Channel.accept_challenge(self, message)
+        await Channel.accept_challenge(self, message)
+
+        if self.config['giveaway']:
+            await Giveaway.join(self, message)
 
         if self.config['quest']:
             Quest.quest_progress(self, message)
@@ -144,8 +152,9 @@ class OWOClient(discord.Client):
         if self.config['gem']['use'] or Gem.glitch_available(self):
             await Gem.check_gem(self, message)
 
-    async def on_message_edit(self, before, after):
-        if not self.can_run() or not self.owo_bot:
+    async def on_raw_message_edit(self, raw):
+        after = getattr(raw, 'message', None)
+        if not after or not self.owo_bot or after.author.id != self.owo_bot.id or not self.can_run():
             return
 
         if self.config['giveaway']:
@@ -173,7 +182,6 @@ class OWOClient(discord.Client):
         return True
 
     async def close(self):
-        # _delay_ready outlives close() in discord.py-self and dispatches on a dead loop
         task = self._connection._ready_task
         if task is not None:
             task.cancel()
@@ -197,5 +205,5 @@ class OWOClient(discord.Client):
         if self.interaction:
             for kind in ('pray', 'curse', 'battle', 'action', 'cookie'):
                 self.interaction.unregister(self, kind)
-        self.quest_flags = {k: False for k in self.quest_flags}
+        self.quest_flags = {key: False for key in self.quest_flags}
         self.block_battle = False

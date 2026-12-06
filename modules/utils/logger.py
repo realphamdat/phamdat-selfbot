@@ -120,7 +120,7 @@ def setup_logging():
         sys.stderr = TerminalStream(sys.__stderr__, 'ERROR')
         _streams_hooked = True
 
-    for name in ('werkzeug', 'engineio', 'socketio'):
+    for name in ('werkzeug', 'engineio', 'socketio', 'discord'):
         l = logging.getLogger(name)
         l.setLevel(logging.WARNING)
         l.propagate = True

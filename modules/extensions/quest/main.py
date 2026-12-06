@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import os
 import random
 import re
 import threading
@@ -12,12 +13,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import requests
 from requests.adapters import HTTPAdapter
 
-from modules.utils.data_store import read_lines
-
 logger = logging.getLogger('quest')
-
-running = False
-stop_event = threading.Event()
 
 API_BASE = 'https://discord.com/api/v9'
 POLL_INTERVAL = 300
@@ -47,6 +43,18 @@ MAX_TIME = 25 * 60
 UA_CLIENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
              '(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 '
              'Electron/32.2.7 Safari/537.36')
+
+
+def _read_lines():
+    for path in ('data/extensions/quest.txt', 'quest.txt'):
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8') as handle:
+                return [
+                    stripped
+                    for line in handle
+                    if (stripped := line.strip()) and not stripped.startswith('#') and stripped != 'token'
+                ]
+    return []
 
 
 def fetch_latest_build_number():
@@ -254,8 +262,9 @@ class QuestHTTPError(Exception):
 
 
 class Traffic:
-    def __init__(self, api):
+    def __init__(self, api, stop_event):
         self.api = api
+        self.stop_event = stop_event
         self._lock = threading.Lock()
         self._next_at = 0.0
         self._global_until = 0.0
@@ -269,10 +278,10 @@ class Traffic:
 
     def post(self, path, payload):
         for attempt in range(MAX_RETRIES + 1):
-            if not running:
+            if self.stop_event.is_set():
                 raise QuestStopped()
             wait = self._slot()
-            if wait > 0 and stop_event.wait(wait):
+            if wait > 0 and self.stop_event.wait(wait):
                 raise QuestStopped()
             try:
                 r = self.api.post(path, payload)
@@ -280,9 +289,11 @@ class Traffic:
                 if attempt >= MAX_RETRIES:
                     raise QuestHTTPError(0, {'message': str(e)})
                 logger.warning(f'Retry {attempt + 1}/{MAX_RETRIES} for {path}: {e}')
-                if stop_event.wait(2 ** (attempt + 1) + random.uniform(0.2, 0.8)):
+                if self.stop_event.wait(2 ** (attempt + 1) + random.uniform(0.2, 0.8)):
                     raise QuestStopped()
                 continue
+            if self.stop_event.is_set():
+                raise QuestStopped()
             if r.status_code in (200, 201, 202, 204):
                 return r.json() if r.content else {}
             try:
@@ -298,17 +309,18 @@ class Traffic:
                     with self._lock:
                         self._global_until = max(self._global_until, time.time() + delay)
                 logger.warning(f'Rate limited ({r.status_code}) on {path}, retry in {delay:.1f}s')
-                if stop_event.wait(delay):
+                if self.stop_event.wait(delay):
                     raise QuestStopped()
                 continue
             raise QuestHTTPError(r.status_code, body)
 
 
 class QuestAutocompleter:
-    def __init__(self, api, stream_key):
+    def __init__(self, api, stream_key, stop_event):
         self.api = api
         self.stream_key = stream_key
-        self.traffic = Traffic(api)
+        self.stop_event = stop_event
+        self.traffic = Traffic(api, stop_event)
         self.completed_ids = set()
         self.skipped_ids = set()
         self.in_progress_ids = set()
@@ -334,11 +346,13 @@ class QuestAutocompleter:
         self.claim_reward(quest)
 
     def fetch_quests(self):
-        while running:
+        while not self.stop_event.is_set():
             try:
                 r = self.api.get('/quests/@me')
             except Exception as e:
                 logger.warning(f'Error fetching quests: {e}')
+                return []
+            if self.stop_event.is_set():
                 return []
             if r.status_code == 200:
                 data = r.json()
@@ -351,7 +365,7 @@ class QuestAutocompleter:
             if r.status_code == 429:
                 retry_after = r.json().get('retry_after', 10)
                 logger.warning(f'Rate limited, waiting {retry_after}s')
-                if stop_event.wait(retry_after):
+                if self.stop_event.wait(retry_after):
                     return []
                 continue
             logger.warning(f'Quest fetch error ({r.status_code}): {r.text[:200]}')
@@ -379,7 +393,7 @@ class QuestAutocompleter:
     def claim_reward(self, quest):
         if not CLAIM_REWARDS:
             return
-        if stop_event.wait(random.uniform(2.5, 6.0)):
+        if self.stop_event.wait(random.uniform(2.5, 6.0)):
             return
         name = get_quest_name(quest)
         try:
@@ -413,10 +427,10 @@ class QuestAutocompleter:
             return quests
         logger.info(f'Auto-accepting {len(unaccepted)} quest(s)')
         for q in unaccepted:
-            if not running:
+            if self.stop_event.is_set():
                 return quests
             self.enroll_quest(q)
-        if stop_event.wait(2):
+        if self.stop_event.wait(2):
             return quests
         return self.fetch_quests()
 
@@ -427,9 +441,9 @@ class QuestAutocompleter:
         logger.info(f'Video: {name} ({cur:.0f}/{target}s)')
         fails = 0
         start = time.time()
-        while cur < target and running:
+        while cur < target and not self.stop_event.is_set():
             delay = random.uniform(7.0, 9.5)
-            if stop_event.wait(delay):
+            if self.stop_event.wait(delay):
                 return 'stopped'
             cur += delay + random.uniform(-0.01, 0.01)
             try:
@@ -445,7 +459,7 @@ class QuestAutocompleter:
                     self._fail(quest, 'too many network failures')
                     return 'failed'
                 continue
-            if not running:
+            if self.stop_event.is_set():
                 return 'stopped'
             fails = 0
             server = ((body.get('progress') or {}).get(key) or {}).get('value')
@@ -457,7 +471,7 @@ class QuestAutocompleter:
             if time.time() - start > MAX_TIME:
                 self._fail(quest, 'timeout exceeded')
                 return 'failed'
-        return 'completed' if cur >= target and running else 'stopped'
+        return 'completed' if cur >= target and not self.stop_event.is_set() else 'stopped'
 
     def _heartbeat_abort(self, quest, task, reason):
         if task['family'] == 'ACHIEVEMENT':
@@ -475,7 +489,7 @@ class QuestAutocompleter:
         fails = 0
         stalled = 0
         start = time.time()
-        while cur < target and running:
+        while cur < target and not self.stop_event.is_set():
             try:
                 body = self.traffic.post(f'/quests/{qid}/heartbeat', beat)
             except QuestStopped:
@@ -486,10 +500,10 @@ class QuestAutocompleter:
                 fails += 1
                 if fails >= MAX_FAILURES:
                     return self._heartbeat_abort(quest, task, 'too many network failures')
-                if stop_event.wait(random.uniform(*interval)):
+                if self.stop_event.wait(random.uniform(*interval)):
                     return 'stopped'
                 continue
-            if not running:
+            if self.stop_event.is_set():
                 return 'stopped'
             fails = 0
             value = ((body.get('progress') or {}).get(key) or {}).get('value')
@@ -507,11 +521,13 @@ class QuestAutocompleter:
                 return 'completed'
             if time.time() - start > MAX_TIME:
                 return self._heartbeat_abort(quest, task, 'timeout exceeded')
-            if stop_event.wait(random.uniform(*interval)):
+            if self.stop_event.wait(random.uniform(*interval)):
                 return 'stopped'
         return 'stopped'
 
     def bypass_achievement(self, quest, task):
+        if self.stop_event.is_set():
+            return False
         name = get_quest_name(quest)
         qid, app_id = quest['id'], str(task['app_id'] or '')
         if not app_id.isdigit():
@@ -585,6 +601,8 @@ class QuestAutocompleter:
             logger.warning(f'OAuth grant cleanup failed: {e}')
 
     def process_quest(self, quest):
+        if self.stop_event.is_set():
+            return
         task = select_task(quest)
         if not task:
             return
@@ -605,7 +623,7 @@ class QuestAutocompleter:
                 status = 'completed'
         else:
             status = self.complete_heartbeat(quest, task)
-        if status == 'completed':
+        if status == 'completed' and not self.stop_event.is_set():
             self._finish(quest)
 
     def _process_and_cleanup(self, quest):
@@ -637,10 +655,12 @@ class QuestAutocompleter:
         video_pool = ThreadPoolExecutor(max_workers=VIDEO_WORKERS)
         game_pool = ThreadPoolExecutor(max_workers=GAME_WORKERS)
         cycle = 0
-        while running:
+        while not self.stop_event.is_set():
             cycle += 1
             logger.info(f'-- Scan #{cycle} --')
             quests = self.fetch_quests()
+            if self.stop_event.is_set():
+                break
             if self.access_suspended or _in_future(self.access_suspended_until):
                 logger.error('Discord has suspended quest access on this account; stopping')
                 break
@@ -649,13 +669,15 @@ class QuestAutocompleter:
                 break
             if not quests:
                 logger.info('No quests available')
-                if stop_event.wait(POLL_INTERVAL):
+                if self.stop_event.wait(POLL_INTERVAL):
                     break
                 continue
             logger.info(f'Total: {len(quests)} | Enrolled: {sum(is_enrolled(q) for q in quests)} '
                         f'| Completed: {sum(is_completed(q) for q in quests)}')
             self._mark_blockers(quests)
             quests = self.auto_accept(quests)
+            if self.stop_event.is_set():
+                break
             with self.lock:
                 actionable = [
                     q for q in quests
@@ -675,43 +697,48 @@ class QuestAutocompleter:
             else:
                 logger.info(f'Nothing left to run. {len(self.completed_ids)} completed, '
                             f'{len(self.skipped_ids)} skipped/failed this session')
-            if stop_event.wait(POLL_INTERVAL):
+            if self.stop_event.wait(POLL_INTERVAL):
                 break
-        video_pool.shutdown(wait=False)
-        game_pool.shutdown(wait=False)
+        video_pool.shutdown(wait=False, cancel_futures=True)
+        game_pool.shutdown(wait=False, cancel_futures=True)
         logger.info('Quest autocompleter stopped')
 
 
-def run_account(token, build_number):
+def run_account(token, build_number, stop_event):
+    if stop_event.is_set():
+        return
     api = DiscordAPI(token, build_number)
     user = api.validate_token()
-    if not user:
-        logger.warning('Skipping account, token validation failed')
+    if not user or stop_event.is_set():
+        if not user:
+            logger.warning('Skipping account, token validation failed')
         return
-    QuestAutocompleter(api, build_stream_key(api, user['id'])).run()
+    QuestAutocompleter(api, build_stream_key(api, user['id']), stop_event).run()
 
 
-def main():
-    global running
-    tokens = read_lines('data/quest.txt')
+def main(stop_event=None):
+    stop_event = stop_event or threading.Event()
+    tokens = _read_lines()
     if not tokens:
-        logger.warning('No quest tokens found in data/quest.txt')
-        running = False
+        logger.warning('No quest tokens found')
         return
     logger.info(f'Loaded {len(tokens)} token(s)')
     build_number = fetch_latest_build_number()
-    account_threads = [threading.Thread(target=run_account, args=(t, build_number), daemon=True) for t in tokens]
+    if stop_event.is_set():
+        return
+    account_threads = [threading.Thread(target=run_account, args=(t, build_number, stop_event), daemon=True) for t in tokens]
     for t in account_threads:
         t.start()
     logger.info(f'Running {len(account_threads)} account(s)')
-    while running and any(t.is_alive() for t in account_threads):
+    while any(t.is_alive() for t in account_threads):
         if stop_event.wait(1):
             break
-    running = False
 
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] [%(name)s] %(message)s', datefmt='%H:%M:%S')
-    running = True
-    stop_event.clear()
-    main()
+    event = threading.Event()
+    try:
+        main(event)
+    except KeyboardInterrupt:
+        event.set()

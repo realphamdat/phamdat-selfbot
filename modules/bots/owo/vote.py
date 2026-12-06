@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import random
 
 from modules.utils import topgg
@@ -9,11 +9,8 @@ class Vote:
     async def vote(client):
         if not client.can_run():
             return
-        bot_id = getattr(client.owo_bot, 'id', None)
-        if not bot_id:
-            return
         client.logger.info('Voting on top.gg')
-        if await asyncio.to_thread(topgg.vote, bot_id, client.token):
+        if await asyncio.to_thread(topgg.vote, client.BOT_ID, client.token):
             client.logger.info('Voted (next in 12h)')
             await asyncio.sleep(12 * 3600)
         else:

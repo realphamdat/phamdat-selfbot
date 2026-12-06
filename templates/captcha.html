@@ -148,6 +148,10 @@
 
     async function loadCaptchas() {
         captchas = await api('/api/captcha/list');
+        if (currentSolve) {
+            const updated = captchas.find(x => x.id === currentSolve.id);
+            if (updated) currentSolve = updated;
+        }
         render();
     }
 
@@ -206,7 +210,7 @@
     }
 
     function getElapsed(created) {
-        const diff = Math.floor((Date.now() - new Date(created)) / 1000);
+        const diff = Math.max(0, Math.floor((Date.now() - new Date(created)) / 1000));
         if (diff < 60) return `${diff}s ago`;
         if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
         return `${Math.floor(diff / 3600)}h ago`;
@@ -239,6 +243,7 @@
                 img.classList.remove('hidden');
             }
             inputWrap.classList.remove('hidden');
+            input.placeholder = data.length && data.length !== '?' ? `Enter ${data.length}-letter answer...` : 'Enter answer...';
             input.value = '';
             setTimeout(() => input.focus(), 100);
             sendBtn.textContent = 'Send';
@@ -320,13 +325,19 @@
     });
 
     socket.on('captcha_update', (data) => {
-        if (_verifying && currentSolve && data.id === currentSolve.id) {
-            if (data.action === 'solved') {
+        if (currentSolve && data.id === currentSolve.id) {
+            if (data.image_url && currentSolve.data) {
+                currentSolve.data.image_url = data.image_url;
+                const img = document.getElementById('solveImg');
+                img.src = data.image_url;
+                img.classList.remove('hidden');
+            }
+            if (data.action === 'solved' || data.action === 'deleted') {
                 _verifying = false;
                 if (_verifyTimer) { clearTimeout(_verifyTimer); _verifyTimer = null; }
                 closeSolve();
-                showToast('Captcha solved!', 'success');
-            } else if (data.action === 'wrong') {
+                if (data.action === 'solved') showToast('Captcha solved!', 'success');
+            } else if (_verifying && data.action === 'wrong') {
                 _verifying = false;
                 if (_verifyTimer) { clearTimeout(_verifyTimer); _verifyTimer = null; }
                 sendBtn.disabled = false;
@@ -343,7 +354,7 @@
                     input.focus();
                 }
                 showToast('Wrong answer, try again', 'error');
-            } else if (data.action === 'failed') {
+            } else if (_verifying && data.action === 'failed') {
                 _verifying = false;
                 if (_verifyTimer) { clearTimeout(_verifyTimer); _verifyTimer = null; }
                 closeSolve();

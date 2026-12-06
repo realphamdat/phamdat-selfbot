@@ -1,8 +1,8 @@
 import asyncio
-import re
-import random
-import time
 import datetime
+import random
+import re
+import time
 
 import discord
 
@@ -12,46 +12,51 @@ from modules.utils.component import Component
 
 class Gamble:
     @staticmethod
+    def _mark_seen(client, key):
+        if key in client._gamble_seen:
+            return False
+        client._gamble_seen.append(key)
+        return True
+
+    @staticmethod
     def check_slot(client, message):
-        if not client.can_run():
-            return
-        if not client.is_owo_message(message, in_channel=True):
-            return
-        if str(client.nickname) not in message.content:
+        if message.channel.id != client.current_channel_id or str(client.nickname) not in message.content:
             return
 
         content = message.content
         if 'won nothing' in content:
+            if not Gamble._mark_seen(client, ('slot', message.id)):
+                return
             client.logger.info(f'Slot lost {client.bet_slot}')
             client.bet_slot *= int(client.config['gamble']['slot']['rate'])
-        elif '<:eggplant:417475705719226369> <:eggplant:417475705719226369> <:eggplant:417475705719226369>' in content:
-            client.logger.info(f'Slot draw {client.bet_slot}')
-        elif '<:heart:417475705899712522> <:heart:417475705899712522> <:heart:417475705899712522>' in content:
-            client.logger.info(f'Slot won {client.bet_slot * 2} (x2)')
-            client.bet_slot = int(client.config['gamble']['slot']['bet'])
-        elif '<:cherry:417475705178161162> <:cherry:417475705178161162> <:cherry:417475705178161162>' in content:
-            client.logger.info(f'Slot won {client.bet_slot * 3} (x3)')
-            client.bet_slot = int(client.config['gamble']['slot']['bet'])
-        elif '<:cowoncy:417475705912426496> <:cowoncy:417475705912426496> <:cowoncy:417475705912426496>' in content:
-            client.logger.info(f'Slot won {client.bet_slot * 4} (x4)')
-            client.bet_slot = int(client.config['gamble']['slot']['bet'])
-        elif '<:o_:417475705899843604> <:w_:417475705920684053> <:o_:417475705899843604>' in content:
-            client.logger.info(f'Slot won {client.bet_slot * 10} (x10)')
-            client.bet_slot = int(client.config['gamble']['slot']['bet'])
+            return
+
+        match = re.search(r'and won (?:<:[^:]+:\d+>\s*)?\*{0,2}([\d,]+)\*{0,2}', content)
+        if match:
+            if not Gamble._mark_seen(client, ('slot', message.id)):
+                return
+            won = int(match.group(1).replace(',', ''))
+            if won <= client.bet_slot:
+                client.logger.info(f'Slot draw {client.bet_slot} (x1)')
+            else:
+                multiplier = round(won / max(1, client.bet_slot), 1)
+                client.logger.info(f'Slot won {won} (x{multiplier:g})')
+                client.bet_slot = int(client.config['gamble']['slot']['bet'])
 
     @staticmethod
     def check_coinflip(client, message):
-        if not client.can_run():
-            return
-        if not client.is_owo_message(message, in_channel=True):
-            return
-        if str(client.nickname) not in message.content:
+        if message.channel.id != client.current_channel_id or str(client.nickname) not in message.content:
             return
 
-        if 'you lost' in message.content:
+        lower = message.content.lower()
+        if 'you lost' in lower or 'lost it all' in lower:
+            if not Gamble._mark_seen(client, ('cf', message.id)):
+                return
             client.logger.info(f'Coinflip lost {client.bet_coinflip}')
             client.bet_coinflip *= int(client.config['gamble']['coinflip']['rate'])
-        elif 'you won' in message.content:
+        elif 'you won' in lower:
+            if not Gamble._mark_seen(client, ('cf', message.id)):
+                return
             client.logger.info(f'Coinflip won {client.bet_coinflip}')
             client.bet_coinflip = int(client.config['gamble']['coinflip']['bet'])
 
@@ -74,10 +79,10 @@ class Gamble:
         try:
             await client.wait_for(
                 'message',
-                check=lambda m: (
-                    client.is_owo_message(m, in_channel=True)
-                    and m.embeds
-                    and str(m.embeds[0].author.name) == f"{client.nickname}'s Lottery Submission"
+                check=lambda item: (
+                    client.is_owo_message(item, in_channel=True)
+                    and item.embeds
+                    and str(item.embeds[0].author.name) == f"{client.nickname}'s Lottery Submission"
                 ),
                 timeout=5,
             )
@@ -85,7 +90,7 @@ class Gamble:
             client.logger.warning('Lottery message timeout')
             return
 
-        wait = Daily.reset_time(client.cooldown_reset)
+        wait = Daily.reset_time(client.reset_at)
         client.cooldown_lottery = wait + time.time()
         client.logger.info(f'Lottery ends in {datetime.timedelta(seconds=wait)}')
 
@@ -114,6 +119,25 @@ class Gamble:
         client.logger.info(f'Sent {client.prefix}cf {client.bet_coinflip}')
 
     @staticmethod
+    def _blackjack_action(player, soft, dealer):
+        if player >= 21:
+            return 'stand'
+        ace_or_high = dealer in (1, 11) or dealer >= 7
+        if soft:
+            if player <= 17:
+                return 'hit'
+            if player == 18:
+                return 'hit' if dealer in (1, 9, 10, 11) else 'stand'
+            return 'stand'
+        if player <= 11:
+            return 'hit'
+        if player == 12:
+            return 'hit' if dealer in (2, 3) or ace_or_high else 'stand'
+        if player <= 16:
+            return 'hit' if ace_or_high else 'stand'
+        return 'stand'
+
+    @staticmethod
     async def play_blackjack(client):
         if not client.can_run() or not client.current_channel:
             return
@@ -126,13 +150,13 @@ class Gamble:
         client.logger.info(f'Sent {client.prefix}bj {client.bet_blackjack}')
 
         try:
-            blackjack_message = await client.wait_for(
+            message = await client.wait_for(
                 'message',
-                check=lambda m: (
-                    client.is_owo_message(m, in_channel=True)
-                    and m.embeds
-                    and str(client.user.name) in str(m.embeds[0].author.name)
-                    and 'play blackjack' in str(m.embeds[0].author.name)
+                check=lambda item: (
+                    client.is_owo_message(item, in_channel=True)
+                    and item.embeds
+                    and str(client.user.name) in str(item.embeds[0].author.name)
+                    and 'blackjack' in str(item.embeds[0].author.name).lower()
                 ),
                 timeout=5,
             )
@@ -140,52 +164,114 @@ class Gamble:
             client.logger.warning('Blackjack message timeout')
             return
 
-        for _ in range(20):
-            await asyncio.sleep(2)
+        await asyncio.sleep(1.2)
+        seen_states = set()
+        hit_added = False
+
+        if message.embeds and message.embeds[0].footer and 'resuming previous' in str(message.embeds[0].footer.text).lower():
             try:
-                blackjack_message = await client.current_channel.fetch_message(blackjack_message.id)
+                message = await client.current_channel.fetch_message(message.id)
+                hit_added = any(str(reaction.emoji) == '👊' and reaction.me for reaction in message.reactions)
             except Exception:
+                pass
+
+        for _ in range(15):
+            if not message.embeds:
+                break
+            embed = message.embeds[0]
+            footer = str(embed.footer.text) if embed.footer else ''
+            lower_footer = footer.lower()
+
+            if 'you won' in lower_footer:
+                if Gamble._mark_seen(client, ('bj', message.id)):
+                    client.logger.info(f'Blackjack won {client.bet_blackjack}')
+                    client.bet_blackjack = int(client.config['gamble']['blackjack']['bet'])
+                break
+            if 'you lost' in lower_footer:
+                if Gamble._mark_seen(client, ('bj', message.id)):
+                    client.logger.info(f'Blackjack lost {client.bet_blackjack}')
+                    client.bet_blackjack *= int(client.config['gamble']['blackjack']['rate'])
+                break
+            if 'you tied' in lower_footer or 'both bust' in lower_footer:
+                if Gamble._mark_seen(client, ('bj', message.id)):
+                    client.logger.info('Blackjack draw')
+                break
+            if 'in progress' not in lower_footer and 'resuming previous' not in lower_footer:
                 break
 
-            footer = str(blackjack_message.embeds[0].footer.text) if blackjack_message.embeds[0].footer else ''
+            if len(embed.fields) < 2:
+                break
+            dealer_match = re.search(r'\[(\d+)', embed.fields[0].name)
+            player_match = re.search(r'\[(\d+)(\*?)\]', embed.fields[1].name)
+            if not player_match:
+                break
 
-            if 'in progress' in footer or 'resuming previous' in footer:
-                points = re.findall(r'\[(.*?)\]', blackjack_message.embeds[0].fields[1].name)
-                if points:
-                    my_points = int(points[0])
-                    emoji = '👊' if my_points <= 17 else '🛑'
-                    has_reacted = any(reaction.me for reaction in blackjack_message.reactions)
-                    try:
-                        if emoji == '👊':
-                            if has_reacted:
-                                await blackjack_message.remove_reaction(emoji, client.user)
-                            else:
-                                await blackjack_message.add_reaction(emoji)
-                            client.logger.info(f'Blackjack {my_points} pts (Hit) - {"Remove" if has_reacted else "Add"} reaction')
+            dealer = int(dealer_match.group(1)) if dealer_match else 10
+            player = int(player_match.group(1))
+            soft = bool(player_match.group(2))
+            state = (dealer, player, soft, embed.fields[1].value)
+
+            if state not in seen_states:
+                seen_states.add(state)
+                action = Gamble._blackjack_action(player, soft, dealer)
+                emoji = '👊' if action == 'hit' else '🛑'
+
+                waiter = asyncio.create_task(client.wait_for(
+                    'raw_message_edit',
+                    check=lambda raw: raw.message_id == message.id and getattr(raw, 'message', None) is not None,
+                    timeout=15,
+                ))
+                try:
+                    buttons = [item for item in Component.buttons(message) if not item.disabled]
+                    button = next(
+                        (item for item in buttons if action in (item.label or '').lower() or action in (item.custom_id or '').lower() or emoji in str(item.emoji or '')),
+                        None,
+                    )
+                    if button is not None:
+                        await button.click()
+                    elif action == 'hit':
+                        if hit_added:
+                            await message.remove_reaction('👊', client.user)
+                            hit_added = False
                         else:
-                            await blackjack_message.add_reaction(emoji)
-                            client.logger.info(f'Blackjack {my_points} pts (Stand)')
+                            await message.add_reaction('👊')
+                            hit_added = True
+                    else:
+                        await message.add_reaction('🛑')
+                    tag = f'{player}*' if soft else str(player)
+                    client.logger.info(f'Blackjack {tag} vs {dealer} ({action.capitalize()})')
+                except Exception:
+                    waiter.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
+                    client.logger.exception('Failed to act on blackjack')
+                    break
+
+                try:
+                    raw = await waiter
+                    message = raw.message
+                    continue
+                except asyncio.TimeoutError:
+                    try:
+                        message = await client.current_channel.fetch_message(message.id)
+                        continue
                     except Exception:
-                        client.logger.exception('Failed to react blackjack')
-            elif 'You won' in footer:
-                client.logger.info(f'Blackjack won {client.bet_blackjack}')
-                client.bet_blackjack = int(client.config['gamble']['blackjack']['bet'])
-                break
-            elif 'You lost' in footer:
-                client.logger.info(f'Blackjack lost {client.bet_blackjack}')
-                client.bet_blackjack *= int(client.config['gamble']['blackjack']['rate'])
-                break
-            elif 'You tied' in footer or 'You both bust' in footer:
-                client.logger.info('Blackjack draw')
-                break
-            else:
+                        break
+
+            try:
+                raw = await client.wait_for(
+                    'raw_message_edit',
+                    check=lambda item: item.message_id == message.id and getattr(item, 'message', None) is not None,
+                    timeout=15,
+                )
+                message = raw.message
+            except asyncio.TimeoutError:
                 break
 
     @staticmethod
     def _is_highlow_start(client, message):
         if not message.components:
             return False
-        text = Component.text(message.components[0])
+        text = Component.text(message)
         return client.message_contains(text, all_of=[client.user.mention, '**Bet**:', '**Streak**:', '**Cash Out**:'])
 
     @staticmethod
@@ -203,36 +289,64 @@ class Gamble:
         try:
             message = await client.wait_for(
                 'message',
-                check=lambda m: Gamble._is_highlow_start(client, m),
+                check=lambda item: client.is_owo_message(item, in_channel=True) and Gamble._is_highlow_start(client, item),
                 timeout=5,
             )
         except asyncio.TimeoutError:
             client.logger.warning('HighLow message timeout')
             return
 
-        for _ in range(20):
-            await asyncio.sleep(2)
-            try:
-                message = await client.current_channel.fetch_message(message.id)
-            except discord.HTTPException:
-                break
-            if await Gamble._handle_highlow(client, message):
-                break
+        seen_texts = set()
+        for _ in range(15):
+            text = Component.text(message)
+            if text not in seen_texts:
+                seen_texts.add(text)
+                waiter = asyncio.create_task(client.wait_for(
+                    'raw_message_edit',
+                    check=lambda raw: raw.message_id == message.id and getattr(raw, 'message', None) is not None,
+                    timeout=15,
+                ))
+                done = await Gamble._handle_highlow(client, message, text)
+                if done:
+                    waiter.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
+                    break
+                try:
+                    raw = await waiter
+                    message = raw.message
+                    continue
+                except asyncio.TimeoutError:
+                    try:
+                        message = await client.current_channel.fetch_message(message.id)
+                        continue
+                    except discord.HTTPException:
+                        break
+            else:
+                try:
+                    raw = await client.wait_for(
+                        'raw_message_edit',
+                        check=lambda item: item.message_id == message.id and getattr(item, 'message', None) is not None,
+                        timeout=15,
+                    )
+                    message = raw.message
+                except asyncio.TimeoutError:
+                    break
 
     @staticmethod
-    async def _handle_highlow(client, message):
-        text = Component.text(message)
+    async def _handle_highlow(client, message, text):
         match = re.search(r'\(([\d.]+)x\)', text)
-        if match: multiple = float(match.group(1))
+        multiple = float(match.group(1)) if match else 0.0
 
         if 'cashed out!' in text:
-            client.logger.info(f'HighLow won {client.bet_highlow * multiple} (x{multiple})')
-            client.bet_highlow = int(client.config['gamble']['highlow']['bet'])
+            if Gamble._mark_seen(client, ('hl', message.id)):
+                client.logger.info(f'HighLow won {client.bet_highlow * multiple:g} (x{multiple})')
+                client.bet_highlow = int(client.config['gamble']['highlow']['bet'])
             return True
 
         if 'guessed incorrectly!' in text:
-            client.logger.info(f'HighLow lost {client.bet_highlow}')
-            client.bet_highlow *= int(client.config['gamble']['highlow']['rate'])
+            if Gamble._mark_seen(client, ('hl', message.id)):
+                client.logger.info(f'HighLow lost {client.bet_highlow}')
+                client.bet_highlow *= int(client.config['gamble']['highlow']['rate'])
             return True
 
         if multiple >= 2.0:
@@ -243,7 +357,7 @@ class Gamble:
     @staticmethod
     async def _highlow_cashout(client, message):
         for button in Component.buttons(message):
-            if 'cashout' in (button.custom_id or '') and not button.disabled:
+            if ('cashout' in (button.custom_id or '').lower() or 'cash out' in (button.label or '').lower()) and not button.disabled:
                 try:
                     await button.click()
                 except discord.HTTPException:
@@ -264,7 +378,7 @@ class Gamble:
         if not guesses:
             client.logger.warning('HighLow guess buttons not found')
             return True
-        value, button = min(guesses, key=lambda item: item[0])
+        _, button = min(guesses, key=lambda item: item[0])
         try:
             await button.click()
         except discord.HTTPException:

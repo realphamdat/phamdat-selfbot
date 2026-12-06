@@ -1,97 +1,128 @@
 import time
+import random
 import threading
 
+from modules.utils import ws
 from modules.utils.data_store import read_json, write_json
+from modules.utils.webhook import DiscordWebhook
 
 _lock = threading.RLock()
 
 
 def _load():
     data = read_json('data/caches.json', {})
-    if 'captchas' not in data:
-        data['captchas'] = {}
+    data.setdefault('captchas', {})
     return data
-
-
-def _save(data):
-    write_json('data/caches.json', data)
 
 
 def _key(bot, user_id):
     return f'{bot}_{user_id}'
 
 
-def list(bot=None):
+def _now(offset=0):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + offset))
+
+
+def all(bot=None):
     with _lock:
-        data = _load()
-        captchas = data.get('captchas', {})
-        if bot:
-            return [c for k, c in captchas.items() if c.get('bot') == bot]
-        return [*captchas.values()]
+        captchas = _load()['captchas'].values()
+        return [c for c in captchas if not bot or c.get('bot') == bot]
 
 
 def count(bot=None):
-    return len(list(bot))
+    return len(all(bot))
 
 
 def get(bot, user_id):
     with _lock:
-        return _load().get('captchas', {}).get(_key(bot, str(user_id)))
+        return _load()['captchas'].get(_key(bot, user_id))
 
 
 def add(bot, user_id, payload):
     with _lock:
         data = _load()
-        data.setdefault('captchas', {})[_key(bot, str(user_id))] = payload
-        _save(data)
-        return payload
+        data['captchas'][_key(bot, user_id)] = payload
+        write_json('data/caches.json', data)
 
 
 def update(bot, user_id, patch):
     with _lock:
         data = _load()
-        key = _key(bot, str(user_id))
-        captcha = data.get('captchas', {}).get(key)
+        captcha = data['captchas'].get(_key(bot, user_id))
         if not captcha:
             return None
         captcha.update(patch)
-        captcha['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        _save(data)
+        captcha['updated_at'] = _now()
+        write_json('data/caches.json', data)
         return captcha
 
 
 def remove(bot, user_id):
     with _lock:
         data = _load()
-        key = _key(bot, str(user_id))
-        existed = key in data.get('captchas', {})
-        data.get('captchas', {}).pop(key, None)
-        if existed:
-            _save(data)
-        return existed
+        if data['captchas'].pop(_key(bot, user_id), None) is None:
+            return False
+        write_json('data/caches.json', data)
+        return True
 
 
 def add_wrong_answer(bot, user_id, answer):
     with _lock:
         data = _load()
-        key = _key(bot, str(user_id))
-        captcha = data.get('captchas', {}).get(key)
-        if not captcha:
-            return
-        wrong = captcha.setdefault('wrong_answers', [])
-        if answer not in wrong:
-            wrong.append(answer)
-            captcha['wrong_answers'] = wrong[-50:]
-            _save(data)
+        captcha = data['captchas'].get(_key(bot, user_id))
+        if captcha and answer not in captcha['wrong_answers']:
+            captcha['wrong_answers'] = [*captcha['wrong_answers'], answer][-50:]
+            write_json('data/caches.json', data)
 
 
 def get_wrong_answers(bot, user_id):
     captcha = get(bot, user_id)
-    if not captcha:
-        return []
-    return captcha.get('wrong_answers', [])
+    return captcha['wrong_answers'] if captcha else []
 
 
 def find_by_id(captcha_id):
     with _lock:
-        return _load().get('captchas', {}).get(captcha_id)
+        return _load()['captchas'].get(captcha_id)
+
+
+async def notify(client, captcha_type, message_url, data, expires_in=None):
+    user = client.user
+    avatar_url = str(user.avatar.url) if user.avatar else f'https://cdn.discordapp.com/embed/avatars/{random.randint(0, 5)}.png'
+    payload = {
+        'id': _key(client.bot_name, user.id),
+        'user_id': str(user.id),
+        'display_name': user.display_name,
+        'username': str(user.name),
+        'avatar_url': avatar_url,
+        'bot': client.bot_name,
+        'type': captcha_type,
+        'status': 'pending',
+        'answer': None,
+        'data': data,
+        'message_url': message_url,
+        'created_at': _now(),
+        'expires_at': _now(expires_in) if expires_in else None,
+        'wrong_answers': [],
+    }
+    add(client.bot_name, user.id, payload)
+    ws.emit('captcha_new', payload)
+    ws.emit('captcha_count', {'count': count()})
+    ws.emit('notification', {'title': f'Captcha [{client.bot_name}] - {user.display_name}', 'body': f'{captcha_type} captcha detected!', 'tag': f'captcha-{user.id}'})
+    client.logger.warning(f'Captcha sent to web ({captcha_type})')
+
+    webhook = (read_json('data/settings.json', {}) or {}).get('discord_webhook')
+    if webhook:
+        await DiscordWebhook.send(
+            webhook_url=webhook.get('url', ''),
+            user_name=user.display_name,
+            user_avatar=avatar_url,
+            content=webhook.get('content', '@everyone @here'),
+            title='CAPTCHA DETECTED',
+            description=message_url,
+        )
+
+
+def resolve(bot, user_id, action='solved'):
+    remove(bot, user_id)
+    ws.emit('captcha_update', {'id': _key(bot, user_id), 'bot': bot, 'action': action})
+    ws.emit('captcha_count', {'count': count()})

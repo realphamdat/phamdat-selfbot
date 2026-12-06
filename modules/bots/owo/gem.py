@@ -1,8 +1,8 @@
 import asyncio
+import datetime
 import random
 import re
 import time
-import datetime
 
 from modules.bots.owo.daily import Daily
 
@@ -12,7 +12,7 @@ class Gem:
     async def _send_use(client, gem_to_use):
         if not gem_to_use:
             client.no_gem = True
-            wait = Daily.reset_time(client.cooldown_reset)
+            wait = Daily.reset_time(client.reset_at)
             client.no_gem_since = wait + time.time()
             client.logger.info(f'No gem available, retry in {datetime.timedelta(seconds=wait)}')
             return
@@ -35,8 +35,8 @@ class Gem:
 
     @staticmethod
     async def _couple_gem(client, gem):
-        inv = await Gem.get_inventory(client)
-        if not inv:
+        inventory = await Gem.get_inventory(client)
+        if not inventory:
             return
         gem_tiers = {
             'gem1': range(51, 58),
@@ -52,11 +52,11 @@ class Gem:
             'star': 79,
         }
         active = [tier for tier in gem_tiers if tier in start_values]
-        max_n = min(gem_tiers[tier].stop - start_values[tier] for tier in active)
+        max_offset = min(gem_tiers[tier].stop - start_values[tier] for tier in active)
         valid = [
-            [start_values[tier] + n for tier in active]
-            for n in range(max_n)
-            if all((start_values[tier] + n) in inv and (start_values[tier] + n) in gem_tiers[tier] for tier in active)
+            [start_values[tier] + offset for tier in active]
+            for offset in range(max_offset)
+            if all((start_values[tier] + offset) in inventory and (start_values[tier] + offset) in gem_tiers[tier] for tier in active)
         ]
         selected = valid[-1] if valid and gem['best'] else (valid[0] if valid else [])
         gem_to_use = ' '.join(map(str, selected)) if selected else None
@@ -64,8 +64,8 @@ class Gem:
 
     @staticmethod
     async def _single_gem(client, gem, empty_gem):
-        inv = await Gem.get_inventory(client)
-        if not inv:
+        inventory = await Gem.get_inventory(client)
+        if not inventory:
             return
         gem_tiers = {}
         if 'gem1' in empty_gem:
@@ -77,7 +77,7 @@ class Gem:
         if 'star' in empty_gem and gem['star'] and client.special_pet_available:
             gem_tiers['star'] = range(79, 86)
         selected = [
-            (max if gem['best'] else min)([candidate for candidate in inv if candidate in tier], default=None)
+            (max if gem['best'] else min)([candidate for candidate in inventory if candidate in tier], default=None)
             for tier in gem_tiers.values()
         ]
         gem_to_use = ' '.join(str(gem_value) for gem_value in selected if gem_value is not None)
@@ -85,38 +85,42 @@ class Gem:
 
     @staticmethod
     async def check_gem(client, message):
-        if not client.can_run():
-            return
-        if not client.is_owo_message(message, in_channel=True):
+        if client._gem_lock.locked() or message.channel.id != client.current_channel_id:
             return
         if not client.message_contains(message.content, all_of=[str(client.nickname), '🌱', 'gained']):
             return
-
         if client.no_gem and time.time() < client.no_gem_since:
             return
 
-        client.no_gem = False
         gem = client.config['gem']
-        await asyncio.sleep(5)
+        if gem['couple'] and 'spent 5 <:cowoncy:416043450337853441> and caught a' not in message.content:
+            return
 
-        if gem['couple']:
-            if 'spent 5 <:cowoncy:416043450337853441> and caught a' in message.content:
+        if not gem['couple']:
+            inventory = client.inventory_str
+            empty_gem = []
+            if 'gem1' not in message.content and 'gem1' in inventory:
+                empty_gem.append('gem1')
+            if 'gem3' not in message.content and 'gem3' in inventory:
+                empty_gem.append('gem3')
+            if 'gem4' not in message.content and 'gem4' in inventory:
+                empty_gem.append('gem4')
+            if 'star' not in message.content and 'star' in inventory and gem['star'] and client.special_pet_available:
+                empty_gem.append('star')
+            if not empty_gem:
+                return
+        else:
+            empty_gem = []
+
+        async with client._gem_lock:
+            if not client.can_run() or (client.no_gem and time.time() < client.no_gem_since):
+                return
+            client.no_gem = False
+            await asyncio.sleep(5)
+            if gem['couple']:
                 await Gem._couple_gem(client, gem)
-            return
-
-        inventory = client.inventory_str
-        empty_gem = []
-        if 'gem1' not in message.content and 'gem1' in inventory:
-            empty_gem.append('gem1')
-        if 'gem3' not in message.content and 'gem3' in inventory:
-            empty_gem.append('gem3')
-        if 'gem4' not in message.content and 'gem4' in inventory:
-            empty_gem.append('gem4')
-        if 'star' not in message.content and 'star' in inventory and gem['star'] and client.special_pet_available:
-            empty_gem.append('star')
-        if not empty_gem:
-            return
-        await Gem._single_gem(client, gem, empty_gem)
+            else:
+                await Gem._single_gem(client, gem, empty_gem)
 
     @staticmethod
     async def get_inventory(client):
@@ -134,30 +138,10 @@ class Gem:
                 timeout=5,
             )
             client.inventory_str = message.content
-            inv = [int(item) for item in re.findall(r'`(.*?)`', message.content) if item.isnumeric()]
-            await Gem._open_items(client, inv)
-            return inv
+            return [int(item) for item in re.findall(r'`(.*?)`', message.content) if item.isnumeric()]
         except asyncio.TimeoutError:
             client.logger.warning("Couldn't get inventory")
             return []
-
-    @staticmethod
-    async def _open_items(client, inv):
-        if not client.can_run() or not client.current_channel:
-            return
-        opening = client.config['gem']['openning']
-        if opening['box'] and 50 in inv and client.can_run():
-            await client.current_channel.send(f'{client.prefix}lb all')
-            client.logger.info(f'Sent {client.prefix}lb all')
-            await asyncio.sleep(2)
-        if opening['crate'] and 100 in inv and client.can_run():
-            await client.current_channel.send(f'{client.prefix}wc all')
-            client.logger.info(f'Sent {client.prefix}wc all')
-            await asyncio.sleep(2)
-        if opening['flootbox'] and 49 in inv and client.can_run():
-            await client.current_channel.send(f'{client.prefix}lb f')
-            client.logger.info(f'Sent {client.prefix}lb f')
-        await asyncio.sleep(2)
 
     @staticmethod
     def glitch_available(client):

@@ -156,7 +156,7 @@ def _body(page):
 
 
 def _wait_vote_ready(page):
-    for _ in range(35):
+    for _ in range(45):
         if _stop.is_set():
             return None
         try:

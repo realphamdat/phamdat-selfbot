@@ -1,0 +1,41 @@
+import io
+import asyncio
+import threading
+
+import aiohttp
+import numpy as np
+import onnxruntime
+from PIL import Image
+
+
+class OnnxSolver:
+    def __init__(self, model_path, classes, size, conf):
+        self.model_path = model_path
+        self.classes = classes
+        self.size = size
+        self.conf = conf
+        self.session = None
+        self.lock = threading.Lock()
+
+    def predict(self, data, max_count=0):
+        with self.lock:
+            if self.session is None:
+                self.session = onnxruntime.InferenceSession(self.model_path, providers=['CPUExecutionProvider'])
+            image = Image.open(io.BytesIO(data)).convert('RGB')
+            scale = min(self.size / image.width, self.size / image.height)
+            resized = image.resize((int(image.width * scale), int(image.height * scale)), Image.BILINEAR)
+            canvas = Image.new('RGB', (self.size, self.size), (114, 114, 114))
+            canvas.paste(resized, ((self.size - resized.width) // 2, (self.size - resized.height) // 2))
+            tensor = np.expand_dims(np.transpose(np.asarray(canvas, dtype=np.float32) / 255.0, (2, 0, 1)), 0)
+            rows = self.session.run(None, {self.session.get_inputs()[0].name: tensor})[0][0]
+
+        detections = [(float(conf), float(x1 + x2) / 2, self.classes[int(cls)]) for x1, _, x2, _, conf, cls in rows if conf >= self.conf]
+        if max_count:
+            detections = sorted(detections, reverse=True)[:max_count]
+        return ''.join(char for _, _, char in sorted(detections, key=lambda d: d[1]))
+
+    async def solve(self, url, max_count=0):
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(url) as resp:
+                data = await resp.read()
+        return await asyncio.to_thread(self.predict, data, max_count)

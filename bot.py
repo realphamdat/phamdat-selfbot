@@ -1,20 +1,22 @@
-import time
 import threading
+import time
 
-from modules.utils.logger import get_logger
 from modules.utils import topgg
+from modules.utils.logger import get_logger
 from modules.bots.owo import runtime as owo
+from modules.bots.pokemeow import runtime as pokemeow
+from modules.bots.karuta import runtime as karuta
 from modules.extensions.quest import runtime as quest
 from modules.extensions.topgg import runtime as topgg_runtime
-from modules.extensions.command import runtime as command_runtime
 
 logger = get_logger('bot')
 
-BOTS = {'owo': owo}
-EXTENSIONS = {'quest': quest, 'topgg': topgg_runtime, 'command': command_runtime}
+BOTS = {'owo': owo, 'pokemeow': pokemeow, 'karuta': karuta}
+EXTENSIONS = {'quest': quest, 'topgg': topgg_runtime}
 
 _running = False
 _lock = threading.Lock()
+_reload_lock = threading.Lock()
 
 
 class BotManager:
@@ -27,9 +29,10 @@ class BotManager:
 
     @staticmethod
     def reload():
-        for bot in BOTS.values():
-            if hasattr(bot, 'reload'):
-                bot.reload()
+        with _reload_lock:
+            for bot in BOTS.values():
+                if hasattr(bot, 'reload'):
+                    bot.reload()
 
     def start(self):
         global _running
@@ -40,8 +43,8 @@ class BotManager:
             topgg.clear_stop()
             for bot in BOTS.values():
                 bot.start_macro()
-            for ext in EXTENSIONS.values():
-                ext.start()
+            for extension in EXTENSIONS.values():
+                extension.start()
             _running = True
             self._start_time = time.time()
         logger.info('Started')
@@ -53,8 +56,8 @@ class BotManager:
                 return
             for bot in BOTS.values():
                 bot.stop_macro()
-            for ext in EXTENSIONS.values():
-                ext.stop()
+            for extension in EXTENSIONS.values():
+                extension.stop()
             topgg.stop()
             _running = False
             self._start_time = None
@@ -63,8 +66,8 @@ class BotManager:
     def shutdown(self):
         for bot in BOTS.values():
             bot.shutdown()
-        for ext in EXTENSIONS.values():
-            ext.stop()
+        for extension in EXTENSIONS.values():
+            extension.stop()
         topgg.stop()
 
     def is_running(self):

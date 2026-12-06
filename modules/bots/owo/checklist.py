@@ -10,29 +10,17 @@ from modules.utils.component import Component
 
 class Checklist:
     @staticmethod
-    def _lines(message):
-        for child in Component.descendants(message):
-            text = Component.text(child)
-            if text:
-                yield from text.splitlines()
-
-    @staticmethod
     def _has_header(message, user, header):
-        if header in message.content and user in message.content:
-            return True
-        for child in Component.descendants(message):
-            text = Component.text(child)
-            if header in text and user in text:
-                return True
-        return False
+        text = f'{message.content}\n{Component.text(message)}'
+        return header in text and user in text
 
     @staticmethod
     def scan(message):
         spam = cookie = False
-        for line in Checklist._lines(message):
+        for line in Component.text(message).splitlines():
             if '<:blank_box:' not in line:
                 continue
-            if any(k in line for k in ('<:box:', '<:crate:', '🌱', '⚔️')):
+            if any(key in line for key in ('<:box:', '<:crate:', '🌱', '⚔️')):
                 spam = True
             if '<a:cookieeat:' in line:
                 cookie = True
@@ -50,27 +38,38 @@ class Checklist:
 
     @staticmethod
     async def _switch_to_weekly(client, message):
-        for button in Component.buttons(message):
-            if button.custom_id == 'quest_tabs_weekly':
-                try:
-                    await button.click()
-                    return True
-                except discord.HTTPException:
-                    client.logger.warning('Failed to switch to weekly tab')
-                return False
-        return False
+        button = next((item for item in Component.buttons(message) if item.custom_id == 'quest_tabs_weekly' and not item.disabled), None)
+        if button is None:
+            return None
 
-    @staticmethod
-    async def _fetch_weekly(client, message_id):
-        for _ in range(5):
-            await asyncio.sleep(2)
+        waiter = asyncio.create_task(client.wait_for(
+            'raw_message_edit',
+            check=lambda raw: (
+                raw.message_id == message.id
+                and getattr(raw, 'message', None) is not None
+                and Checklist._has_header(raw.message, client.user.mention, 'Weekly Checklist')
+            ),
+            timeout=8,
+        ))
+        try:
+            await button.click()
+        except discord.HTTPException:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            client.logger.warning('Failed to switch to weekly tab')
+            return None
+
+        try:
+            raw = await waiter
+            return raw.message
+        except asyncio.TimeoutError:
             try:
-                message = await client.current_channel.fetch_message(message_id)
+                fetched = await client.current_channel.fetch_message(message.id)
+                if Checklist._has_header(fetched, client.user.mention, 'Weekly Checklist'):
+                    return fetched
             except discord.HTTPException:
-                continue
-            if Checklist._has_header(message, client.user.mention, 'Weekly Checklist'):
-                return message
-        return None
+                pass
+            return None
 
     @staticmethod
     async def check(client):
@@ -82,9 +81,9 @@ class Checklist:
         try:
             message = await client.wait_for(
                 'message',
-                check=lambda m: (
-                    client.is_owo_message(m, in_channel=True)
-                    and Checklist._has_header(m, client.user.mention, 'Daily Checklist')
+                check=lambda item: (
+                    client.is_owo_message(item, in_channel=True)
+                    and Checklist._has_header(item, client.user.mention, 'Daily Checklist')
                 ),
                 timeout=5,
             )
@@ -96,19 +95,19 @@ class Checklist:
         client.cookie_available = bool(daily[1])
         client.logger.info(f'Cookie is {client.cookie_available}')
         await Checklist._claim(client, message)
-        await asyncio.sleep(2)
+        await asyncio.sleep(1.5)
 
         week = (False, False)
-        if await Checklist._switch_to_weekly(client, message):
-            message = await Checklist._fetch_weekly(client, message.id)
-            if message is None:
+        if any(item.custom_id == 'quest_tabs_weekly' and not item.disabled for item in Component.buttons(message)):
+            weekly_message = await Checklist._switch_to_weekly(client, message)
+            if weekly_message is None:
                 client.logger.warning('Weekly checklist fetch timeout')
                 return False
-            week = Checklist.scan(message)
-            await Checklist._claim(client, message)
+            week = Checklist.scan(weekly_message)
+            await Checklist._claim(client, weekly_message)
 
         client.checklist_spam = bool(daily[0] or week[0])
-        client.logger.info(f'Checklist turn {'ON' if client.checklist_spam else 'OFF'} spam')
+        client.logger.info(f'Checklist turn {"ON" if client.checklist_spam else "OFF"} spam')
         return True
 
     @staticmethod
@@ -116,7 +115,7 @@ class Checklist:
         if client.checklist_spam:
             return random.randint(600, 1200)
         now = time.time()
-        next_reset = now + Daily.reset_time(client.cooldown_reset)
+        next_reset = now + Daily.reset_time(client.reset_at)
         prev_reset = next_reset - 86400
         windows = [
             prev_reset - 7200 + random.randint(0, 3600),
@@ -124,4 +123,4 @@ class Checklist:
             next_reset - 7200 + random.randint(0, 3600),
             next_reset + 3600 + random.randint(0, 3600),
         ]
-        return int(min(w for w in windows if w > now) - now)
+        return int(min(window for window in windows if window > now) - now)

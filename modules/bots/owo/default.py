@@ -1,12 +1,11 @@
 OWO_DEFAULT_CONFIG = {
     'prefix': 'owo',
     'check_status': True,
+    'solve_image_captcha': True,
 
-    'channels_id': [],
-    'changing_channel': {
-        'when_mentioned': True,
-        'when_challenge': True,
-        'after_elapsed_time': {'min': 300, 'max': 600},
+    'channel': {
+        'ids': [],
+        'cooldown': {'min': 300, 'max': 600},
     },
 
     'checklist': True,
@@ -31,7 +30,6 @@ OWO_DEFAULT_CONFIG = {
         'best': False,
         'star': False,
         'glitch': True,
-        'openning': {'box': True, 'crate': True, 'flootbox': False},
     },
 
     'gamble': {
@@ -42,5 +40,5 @@ OWO_DEFAULT_CONFIG = {
         'highlow': {'mode': False, 'bet': 10, 'rate': 2, 'max': 250000},
         'delay': {'min': 10, 'max': 15},
         'cooldown': {'min': 30, 'max': 60},
-    }
+    },
 }

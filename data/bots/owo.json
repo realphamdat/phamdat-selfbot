@@ -2,12 +2,11 @@
     "token": {
         "prefix": "owo",
         "check_status": true,
+        "solve_image_captcha": true,
 
-        "channels_id": [1, 2, 3],
-        "changing_channel": {
-            "when_mentioned": true,
-            "when_challenge": true,
-            "after_elapsed_time": {"min": 300, "max": 600}
+        "channel": {
+            "ids": [1, 2, 3],
+            "cooldown": {"min": 300, "max": 600}
         },
 
         "checklist": true,
@@ -31,8 +30,7 @@
             "couple": true,
             "best": false,
             "star": false,
-            "glitch": true,
-            "openning": {"box": true, "crate": true, "flootbox": false}
+            "glitch": true
         },
 
         "gamble": {

@@ -3,8 +3,10 @@
 
 {% block extra_css %}
 .data-layout {
-    display: grid; grid-template-columns: 200px 1fr;
+    position: relative;
+    display: grid; grid-template-columns: 220px 1fr;
     gap: 0; height: calc(100vh - 48px);
+    height: calc(100dvh - 48px);
     background: var(--bg-card); border: 1px solid var(--border);
     border-radius: var(--radius); overflow: hidden;
 }
@@ -12,6 +14,7 @@
 .file-list {
     border-right: 1px solid var(--border); padding: 8px;
     overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+    background: var(--bg-card);
 }
 .file-item {
     padding: 8px 12px; border-radius: var(--radius-sm);
@@ -19,26 +22,39 @@
     cursor: pointer; transition: all var(--transition);
     display: flex; align-items: center; gap: 8px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    user-select: none;
 }
 .file-item:hover { background: var(--bg-hover); color: var(--text-primary); }
 .file-item.active { background: var(--bg-tertiary); color: var(--accent); }
 .file-item svg { width: 14px; height: 14px; flex-shrink: 0; }
+.file-item.back-item {
+    color: var(--text-primary); font-weight: 500;
+    border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    margin-bottom: 4px; padding-bottom: 9px;
+}
 .file-item.modified::after {
     content: ''; width: 5px; height: 5px; border-radius: 50%;
     background: var(--yellow); margin-left: auto; flex-shrink: 0;
 }
 
+.tree-overlay {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.55);
+    z-index: 20; display: none; backdrop-filter: blur(1px);
+}
+
 .editor-wrap {
-    display: flex; flex-direction: column; min-height: 0;
+    display: flex; flex-direction: column; min-height: 0; min-width: 0;
 }
 .editor-toolbar {
     display: flex; align-items: center; gap: 8px;
     padding: 8px 12px; border-bottom: 1px solid var(--border);
-    flex-shrink: 0;
+    flex-shrink: 0; min-height: 44px;
 }
+.tree-toggle { display: none; }
 .editor-filename {
     font-size: 12px; font-weight: 500; color: var(--text-secondary);
-    margin-right: auto;
+    margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .editor-container {
     flex: 1; display: flex; overflow: hidden; min-height: 0;
@@ -82,23 +98,36 @@
 .diff-ctx { color: var(--text-muted); }
 
 @media (max-width: 768px) {
-    .data-layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; height: calc(100vh - 76px); }
-    .file-list {
-        border-right: none; border-bottom: 1px solid var(--border);
-        flex-direction: row; overflow-x: auto; padding: 6px 8px;
+    .data-layout {
+        grid-template-columns: 1fr; grid-template-rows: 1fr;
+        height: calc(100vh - 32px); height: calc(100dvh - 32px);
     }
-    .file-item { flex-shrink: 0; }
+    .tree-toggle { display: inline-flex; }
+    .file-list {
+        position: absolute; top: 44px; left: 0; bottom: 0; width: 220px;
+        background: var(--bg-secondary); border-right: 1px solid var(--border);
+        z-index: 30; transform: translateX(-100%); transition: transform 0.25s ease;
+    }
+    .file-list.open { transform: translateX(0); }
+    .tree-overlay { top: 44px; }
+    .tree-overlay.visible { display: block; }
 }
 {% endblock %}
 
 {% block content %}
 <div class="data-layout">
+    <div class="tree-overlay" id="treeOverlay" onclick="closeFileTree()"></div>
     <div class="file-list" id="fileList"></div>
     <div class="editor-wrap" id="editorWrap">
-        <div class="editor-empty" id="editorEmpty">Select a file</div>
-
-        <div class="editor-toolbar" id="editorToolbar" style="display:none">
-            <span class="editor-filename" id="editorFilename"></span>
+        <div class="editor-toolbar" id="editorToolbar">
+            <button class="btn btn-sm btn-icon tree-toggle" id="treeToggleBtn" onclick="toggleFileTree()" aria-label="Toggle file explorer" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 7h16"/>
+                    <path d="M4 12h16"/>
+                    <path d="M4 17h16"/>
+                </svg>
+            </button>
+            <span class="editor-filename" id="editorFilename">Select a file</span>
             <button class="btn btn-sm" id="viewBtn" onclick="viewChanges()" style="display:none">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>
                 View
@@ -106,6 +135,8 @@
             <button class="btn btn-sm" id="cancelBtn" onclick="cancelChanges()" style="display:none">Cancel</button>
             <button class="btn btn-sm btn-primary" id="saveBtn" onclick="saveFile()" style="display:none">Save</button>
         </div>
+
+        <div class="editor-empty" id="editorEmpty">Select a file</div>
 
         <div class="editor-container" id="editorContainer" style="display:none">
             <div class="line-numbers" id="lineNumbers"></div>
@@ -128,14 +159,16 @@
 
 {% block extra_js %}
 <script>
-    let files = [];
+    let tree = [];
+    let currentDir = '';
     let currentFile = null;
     let originalContent = '';
     let isModified = false;
 
     const fileList = document.getElementById('fileList');
+    const treeOverlay = document.getElementById('treeOverlay');
+    const treeToggleBtn = document.getElementById('treeToggleBtn');
     const editorEmpty = document.getElementById('editorEmpty');
-    const editorToolbar = document.getElementById('editorToolbar');
     const editorContainer = document.getElementById('editorContainer');
     const editorFilename = document.getElementById('editorFilename');
     const textarea = document.getElementById('editorTextarea');
@@ -143,28 +176,86 @@
     const viewBtn = document.getElementById('viewBtn');
     const cancelBtn = document.getElementById('cancelBtn');
     const saveBtn = document.getElementById('saveBtn');
+
+    const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
+    const ICON_BACK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>';
+    const ICON_JSON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v4h4"/><path d="M9 13h3"/><path d="M9 17h2"/></svg>';
+    const ICON_TEXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v4h4"/><path d="M9 11h6"/><path d="M9 15h4"/></svg>';
+
+    function toggleFileTree() {
+        const open = fileList.classList.toggle('open');
+        treeOverlay.classList.toggle('visible', open);
+        treeToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function closeFileTree() {
+        fileList.classList.remove('open');
+        treeOverlay.classList.remove('visible');
+        treeToggleBtn.setAttribute('aria-expanded', 'false');
+    }
+
     async function loadFiles() {
-        files = await api('/api/data/files');
+        tree = await api('/api/data/files');
+        renderFileList();
+        if (window.innerWidth <= 768 && !currentFile) {
+            toggleFileTree();
+        }
+    }
+
+    function getFolderItems(dirPath) {
+        if (!dirPath) return tree;
+        const parts = dirPath.split('/');
+        let items = tree;
+        for (const part of parts) {
+            const found = items.find(node => node.type === 'dir' && node.name === part);
+            if (!found) return [];
+            items = found.children || [];
+        }
+        return items;
+    }
+
+    function enterFolder(dirPath) {
+        currentDir = dirPath;
+        renderFileList();
+    }
+
+    function goUpFolder() {
+        if (!currentDir) return;
+        const idx = currentDir.lastIndexOf('/');
+        currentDir = idx === -1 ? '' : currentDir.slice(0, idx);
         renderFileList();
     }
 
     function renderFileList() {
         fileList.innerHTML = '';
-        files.forEach(f => {
+
+        if (currentDir) {
+            const back = document.createElement('div');
+            back.className = 'file-item back-item';
+            back.innerHTML = ICON_BACK + escapeHtml(currentDir);
+            back.onclick = goUpFolder;
+            fileList.appendChild(back);
+        }
+
+        const items = getFolderItems(currentDir);
+        items.forEach(node => {
             const item = document.createElement('div');
-            item.className = 'file-item' + (f === currentFile ? ' active' : '');
-            item.dataset.file = f;
-
-            const ext = f.split('.').pop();
-            const icon = ext === 'json'
-                ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v4h4"/><path d="M9 13h3"/><path d="M9 17h2"/></svg>'
-                : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v4h4"/><path d="M9 11h6"/><path d="M9 15h4"/></svg>';
-
-            item.innerHTML = icon + f;
-            item.onclick = () => openFile(f);
+            if (node.type === 'dir') {
+                item.className = 'file-item';
+                item.innerHTML = ICON_FOLDER + escapeHtml(node.name);
+                item.onclick = () => enterFolder(node.path);
+            } else {
+                const active = node.path === currentFile;
+                item.className = 'file-item' + (active ? ' active' : '') + (active && isModified ? ' modified' : '');
+                item.dataset.file = node.path;
+                const ext = node.name.split('.').pop();
+                item.innerHTML = (ext === 'json' ? ICON_JSON : ICON_TEXT) + escapeHtml(node.name);
+                item.onclick = () => openFile(node.path);
+            }
             fileList.appendChild(item);
         });
     }
+
     async function openFile(filename) {
         if (currentFile && isModified) {
             showConfirm('Unsaved Changes', `Discard changes to ${currentFile}?`, () => {
@@ -187,7 +278,6 @@
         isModified = false;
 
         editorEmpty.style.display = 'none';
-        editorToolbar.style.display = 'flex';
         editorContainer.style.display = 'flex';
         editorFilename.textContent = filename;
 
@@ -195,7 +285,12 @@
         updateLineNumbers();
         updateButtons();
         renderFileList();
+
+        if (window.innerWidth <= 768) {
+            closeFileTree();
+        }
     }
+
     function updateLineNumbers() {
         const lines = textarea.value.split('\n').length;
         let html = '';
@@ -204,6 +299,7 @@
         }
         lineNumbers.innerHTML = html;
     }
+
     textarea.addEventListener('scroll', () => {
         lineNumbers.scrollTop = textarea.scrollTop;
     });
@@ -214,6 +310,7 @@
         updateButtons();
         updateFileModifiedState();
     });
+
     textarea.addEventListener('keydown', e => {
         if (e.key === 'Tab') {
             e.preventDefault();
@@ -238,6 +335,7 @@
             }
         });
     }
+
     function saveFile() {
         if (!currentFile || !isModified) return;
 
@@ -257,6 +355,7 @@
             }
         });
     }
+
     function cancelChanges() {
         if (!isModified) return;
         showConfirm('Discard', `Discard changes to ${currentFile}?`, () => {
@@ -268,6 +367,7 @@
             showToast('Changes discarded');
         });
     }
+
     function viewChanges() {
         if (!isModified) return;
 
@@ -299,9 +399,9 @@
         }
         let html = '';
         for (let k = 0; k < changes.length; k++) {
-            if (changes[k].type === 'del' && k + 1 < changes.length && changes[k+1].type === 'add') {
+            if (changes[k].type === 'del' && k + 1 < changes.length && changes[k + 1].type === 'add') {
                 html += `<div class="diff-line diff-del">- ${escapeHtml(changes[k].val)}</div>`;
-                html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[k+1].val)}</div>`;
+                html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[k + 1].val)}</div>`;
                 k++;
             } else if (changes[k].type === 'add') {
                 html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[k].val)}</div>`;
@@ -319,12 +419,14 @@
     function closeDiff() {
         document.getElementById('diffModal').classList.remove('visible');
     }
+
     document.addEventListener('keydown', e => {
         if ((e.ctrlKey || e.metaKey) && e.key === 's') {
             e.preventDefault();
             if (currentFile && isModified) saveFile();
         }
     });
+
     window.addEventListener('beforeunload', e => {
         if (isModified) {
             e.preventDefault();

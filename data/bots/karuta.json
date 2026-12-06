@@ -1,0 +1,25 @@
+{
+    "prefix": "k!",
+    "vote": true,
+
+    "channel": {
+        "drop": 1,
+        "spam": [2, 3]
+    },
+
+    "spam": {
+        "enabled": true,
+        "cooldown": {"min": 10, "max": 20}
+    },
+
+    "drop": {
+        "enabled": true,
+        "cooldown": {"min": 1800, "max": 3600}
+    },
+
+    "filter": {
+        "print": 1000,
+        "character": true,
+        "series": true
+    }
+}

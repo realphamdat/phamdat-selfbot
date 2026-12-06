@@ -5,7 +5,7 @@ from modules.utils.data_store import read_json, deep_merge
 from modules.utils import cache
 from modules.utils.logger import get_logger
 from modules.bots.owo.client import OWOClient
-from modules.bots.owo.defaults import OWO_DEFAULT_CONFIG
+from modules.bots.owo.default import OWO_DEFAULT_CONFIG
 from modules.bots.owo.captcha import Captcha
 from modules.bots.owo.interaction import Interaction
 
@@ -16,12 +16,22 @@ thread = None
 clients = []
 clients_by_user = {}
 interaction = None
+_loaded_raw = None
+
+
+def _raw_accounts():
+    raw = read_json('data/bots/owo.json', {}) or {}
+    return {
+        token: config
+        for token, config in raw.items()
+        if token and token != 'token' and isinstance(config, dict)
+    }
 
 
 def status():
-    accounts = read_json('data/owo.json', {}) or {}
+    accounts = _raw_accounts()
     return {
-        'running': any(c.macro_enabled for c in clients),
+        'running': any(client.macro_enabled for client in clients),
         'accounts': len(clients),
         'configured': len(accounts),
         'captchas': cache.count('owo'),
@@ -46,28 +56,20 @@ def run_loop():
 
 
 async def start_accounts():
-    accounts = load_accounts()
+    global _loaded_raw
+    raw = _raw_accounts()
+    _loaded_raw = raw
+    accounts = {token: deep_merge(OWO_DEFAULT_CONFIG, config) for token, config in raw.items()}
     if not accounts:
         logger.warning('No OWO accounts configured')
         return
 
-    index = 0
     total = len(accounts)
-    for token_text, config in accounts.items():
-        index += 1
+    for index, (token_text, config) in enumerate(accounts.items(), 1):
         client = OWOClient(token=token_text, config=config, clients=clients, interaction=interaction)
         clients.append(client)
         asyncio.create_task(run_client(client, token_text), name=f'owo_account_{index}')
         logger.info(f'Initializing account ({index}/{total})')
-
-
-def load_accounts():
-    raw_accounts = read_json('data/owo.json', {}) or {}
-    return {
-        token_text: deep_merge(OWO_DEFAULT_CONFIG, config)
-        for token_text, config in raw_accounts.items()
-        if token_text
-    }
 
 
 async def run_client(client, token_text):
@@ -105,7 +107,7 @@ def stop_macro():
 
 
 def shutdown():
-    global loop, thread, interaction
+    global loop, thread, interaction, _loaded_raw
     if not loop:
         return
 
@@ -128,6 +130,7 @@ def shutdown():
     interaction = None
     loop = None
     thread = None
+    _loaded_raw = None
 
 
 async def stop_accounts():
@@ -178,6 +181,10 @@ def reload():
 
 
 async def reload_accounts():
+    raw = _raw_accounts()
+    if raw == _loaded_raw and len(clients) == len(raw) and all(not client.is_closed() for client in clients):
+        return
+
     await asyncio.gather(*(client.stop_runtime() for client in clients), return_exceptions=True)
 
     clients.clear()

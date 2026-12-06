@@ -1,13 +1,14 @@
-import os
 import json
+import os
 import socket
+import threading
 
 import flask
 from flask_socketio import SocketIO
 
-from modules.utils.logger import get_ws_handler, get_logger
-from modules.utils.data_store import read_text, write_text, validate_json_text
 from modules.utils import cache, ws
+from modules.utils.data_store import read_text, validate_json_text, write_text
+from modules.utils.logger import get_logger, get_ws_handler
 
 logger = get_logger('app')
 
@@ -18,9 +19,47 @@ socketio = SocketIO(app, cors_allowed_origins='*', async_mode='threading')
 bot_manager = None
 
 
-def set_bot_manager(bm):
+def set_bot_manager(manager):
     global bot_manager
-    bot_manager = bm
+    bot_manager = manager
+
+
+def _build_data_tree(root, relative_prefix=''):
+    directories = []
+    files = []
+    for name in sorted(os.listdir(root), key=str.lower):
+        full_path = os.path.join(root, name)
+        relative_path = f'{relative_prefix}/{name}' if relative_prefix else name
+        if os.path.isdir(full_path):
+            directories.append({
+                'name': name,
+                'path': relative_path,
+                'type': 'dir',
+                'children': _build_data_tree(full_path, relative_path),
+            })
+        elif os.path.isfile(full_path):
+            files.append({
+                'name': name,
+                'path': relative_path,
+                'type': 'file',
+            })
+    return directories + files
+
+
+def _resolve_data_file(relative_path):
+    if not relative_path or '\\' in relative_path:
+        return None
+    parts = [part for part in relative_path.split('/') if part]
+    if not parts or any(part in ('.', '..') for part in parts):
+        return None
+    base = os.path.abspath('data')
+    full_path = os.path.abspath(os.path.join(base, *parts))
+    try:
+        if os.path.commonpath([base, full_path]) != base or full_path == base:
+            return None
+    except ValueError:
+        return None
+    return full_path if os.path.isfile(full_path) else None
 
 
 @app.route('/assets/<path:filename>')
@@ -83,7 +122,7 @@ def api_stop():
 @app.route('/api/captcha/list')
 def api_captcha_list():
     bot = flask.request.args.get('bot')
-    return flask.jsonify(cache.list(bot))
+    return flask.jsonify(cache.all(bot))
 
 
 @app.route('/api/captcha/solve', methods=['POST'])
@@ -119,20 +158,14 @@ def api_captcha_delete():
     if bot_manager:
         bot_manager.delete_captcha(captcha)
 
-    cache.remove(bot, user_id)
-    ws.emit('captcha_update', {'id': captcha['id'], 'bot': bot, 'action': 'deleted'})
-    ws.emit('captcha_count', {'count': cache.count()})
+    cache.resolve(bot, user_id, 'deleted')
     return flask.jsonify({'ok': True, 'status': 'deleted', 'removed': True})
 
 
 @app.route('/api/data/files')
 def api_data_files():
     try:
-        files = sorted([
-            f for f in os.listdir('data')
-            if os.path.isfile(os.path.join('data', f))
-        ])
-        return flask.jsonify(files)
+        return flask.jsonify(_build_data_tree('data'))
     except Exception:
         logger.exception('Failed to list files')
         return flask.jsonify([])
@@ -141,12 +174,9 @@ def api_data_files():
 @app.route('/api/data/read')
 def api_data_read():
     filename = flask.request.args.get('file', '')
-    if not filename or '..' in filename or '/' in filename or '\\' in filename:
-        return flask.jsonify({'ok': False, 'error': 'Invalid filename'}), 400
-
-    filepath = f'data/{filename}'
-    if not os.path.isfile(filepath):
-        return flask.jsonify({'ok': False, 'error': 'File not found'}), 404
+    filepath = _resolve_data_file(filename)
+    if not filepath:
+        return flask.jsonify({'ok': False, 'error': 'Invalid or missing file'}), 400
 
     try:
         content = read_text(filepath)
@@ -158,28 +188,27 @@ def api_data_read():
 
 @app.route('/api/data/write', methods=['POST'])
 def api_data_write():
-    payload = flask.request.get_json()
+    payload = flask.request.get_json(silent=True)
     if not payload:
         return flask.jsonify({'ok': False, 'error': 'Empty payload'}), 400
 
     filename = payload.get('file', '')
     content = payload.get('content', '')
 
-    if not filename or '..' in filename or '/' in filename or '\\' in filename:
-        return flask.jsonify({'ok': False, 'error': 'Invalid filename'}), 400
-
-    filepath = f'data/{filename}'
-    if not os.path.isfile(filepath):
-        return flask.jsonify({'ok': False, 'error': 'File not found'}), 404
+    filepath = _resolve_data_file(filename)
+    if not filepath:
+        return flask.jsonify({'ok': False, 'error': 'Invalid or missing file'}), 400
 
     try:
         if filename.endswith('.json'):
             validate_json_text(content)
         write_text(filepath, content)
         logger.info(f'File saved: {filename}')
+        if bot_manager and not bot_manager.is_running():
+            threading.Thread(target=bot_manager.reload, daemon=True).start()
         return flask.jsonify({'ok': True})
-    except json.JSONDecodeError as e:
-        return flask.jsonify({'ok': False, 'error': f'Invalid JSON at line {e.lineno}, column {e.colno}: {e.msg}'}), 400
+    except json.JSONDecodeError as error:
+        return flask.jsonify({'ok': False, 'error': f'Invalid JSON at line {error.lineno}, column {error.colno}: {error.msg}'}), 400
     except Exception:
         logger.exception(f'Failed to write: {filename}')
         return flask.jsonify({'ok': False, 'error': 'Failed to write file'}), 500

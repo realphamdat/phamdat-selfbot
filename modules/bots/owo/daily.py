@@ -1,21 +1,20 @@
 import asyncio
+import datetime
 import re
 import time
-import datetime
+from zoneinfo import ZoneInfo
 
 
 class Daily:
     @staticmethod
-    def reset_time(cooldown_reset=0):
-        if cooldown_reset != 0:
-            return cooldown_reset
+    def reset_time(reset_at=0):
+        now_ts = time.time()
+        if reset_at > now_ts:
+            return int(reset_at - now_ts) + 60
 
-        now = datetime.datetime.now(datetime.timezone.utc)
-        reset = now.replace(hour=7, minute=0, second=0, microsecond=0)
-        if now >= reset:
-            reset += datetime.timedelta(days=1)
-
-        return int((reset - now).total_seconds()) + 60
+        now = datetime.datetime.now(ZoneInfo('America/Los_Angeles'))
+        reset = (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return int(reset.timestamp() - now.timestamp()) + 60
 
     @staticmethod
     async def claim(client):
@@ -50,9 +49,11 @@ class Daily:
             minutes = int(minutes_match.group(1)) if minutes_match else 0
             seconds = int(seconds_match.group(1)) if seconds_match else 0
             wait = hours * 3600 + minutes * 60 + seconds
+            if wait <= 0:
+                wait = Daily.reset_time()
 
-            client.cooldown_reset = wait
-            client.cooldown_daily = wait + time.time()
+            client.reset_at = time.time() + wait
+            client.cooldown_daily = client.reset_at + 5
 
             if 'next daily' in message.content:
                 client.logger.info(f'Claimed daily (next in {datetime.timedelta(seconds=wait)})')

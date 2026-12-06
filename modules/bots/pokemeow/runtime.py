@@ -1,0 +1,188 @@
+import asyncio
+import threading
+
+from modules.utils.data_store import read_json, deep_merge
+from modules.utils import cache
+from modules.utils.logger import get_logger
+from modules.bots.pokemeow.client import PokeMeowClient
+from modules.bots.pokemeow.default import POKEMEOW_DEFAULT_CONFIG
+from modules.bots.pokemeow.captcha import Captcha
+
+logger = get_logger('pokemeow')
+
+loop = None
+thread = None
+clients = []
+clients_by_user = {}
+_loaded_raw = None
+
+
+def _raw_accounts():
+    raw = read_json('data/bots/pokemeow.json', {}) or {}
+    return {
+        token: config
+        for token, config in raw.items()
+        if token and token != 'token' and isinstance(config, dict)
+    }
+
+
+def status():
+    accounts = _raw_accounts()
+    return {
+        'running': any(client.macro_enabled for client in clients),
+        'accounts': len(clients),
+        'configured': len(accounts),
+        'captchas': cache.count('pokemeow'),
+    }
+
+
+def boot():
+    global loop, thread
+    if loop:
+        return
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=run_loop, name='pokemeow_runtime', daemon=True)
+    thread.start()
+    asyncio.run_coroutine_threadsafe(start_accounts(), loop)
+
+
+def run_loop():
+    asyncio.set_event_loop(loop)
+    loop.run_forever()
+
+
+async def start_accounts():
+    global _loaded_raw
+    raw = _raw_accounts()
+    _loaded_raw = raw
+    accounts = {token: deep_merge(POKEMEOW_DEFAULT_CONFIG, config) for token, config in raw.items()}
+    if not accounts:
+        logger.warning('No PokeMeow accounts configured')
+        return
+
+    total = len(accounts)
+    for index, (token_text, config) in enumerate(accounts.items(), 1):
+        client = PokeMeowClient(token=token_text, config=config, clients=clients)
+        clients.append(client)
+        asyncio.create_task(run_client(client, token_text), name=f'pokemeow_account_{index}')
+        logger.info(f'Initializing account ({index}/{total})')
+
+
+async def run_client(client, token_text):
+    try:
+        await client.start(token_text)
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        logger.warning(f'PokeMeow client error: {exc}')
+    finally:
+        if not client.is_closed():
+            try:
+                await client.close()
+            except Exception:
+                logger.exception('Failed to close PokeMeow client')
+        if client.user is None and client in clients:
+            clients.remove(client)
+            logger.warning('Removed account that failed to log in')
+
+
+def start_macro():
+    if not loop or not loop.is_running():
+        return False
+    for client in clients:
+        if not client.is_banned:
+            client.is_blocked = False
+            client.broke_balls.clear()
+        client.macro_enabled = True
+    logger.info('PokeMeow macro started')
+    return True
+
+
+def stop_macro():
+    for client in clients:
+        client.macro_enabled = False
+    logger.info('PokeMeow macro stopped')
+
+
+def shutdown():
+    global loop, thread, _loaded_raw
+    if not loop:
+        return
+
+    for client in clients:
+        client.macro_enabled = False
+
+    if loop.is_running():
+        future = asyncio.run_coroutine_threadsafe(stop_accounts(), loop)
+        try:
+            future.result(timeout=20)
+        except Exception:
+            logger.exception('PokeMeow shutdown failed')
+        loop.call_soon_threadsafe(loop.stop)
+
+    if thread and thread.is_alive():
+        thread.join(timeout=10)
+
+    clients.clear()
+    clients_by_user.clear()
+    loop = None
+    thread = None
+    _loaded_raw = None
+
+
+async def stop_accounts():
+    await asyncio.gather(*(client.stop_runtime() for client in clients), return_exceptions=True)
+
+
+def solve_captcha(captcha, answer=None):
+    if not loop or not loop.is_running():
+        return None
+    client = find_client(captcha)
+    if not client:
+        return None
+    return asyncio.run_coroutine_threadsafe(Captcha.handle_web_solve(client, captcha, answer), loop)
+
+
+def delete_captcha(captcha):
+    if not loop or not loop.is_running():
+        return None
+    client = find_client(captcha)
+    if not client:
+        return None
+    return asyncio.run_coroutine_threadsafe(Captcha.handle_web_delete(client), loop)
+
+
+def find_client(captcha):
+    user_id = str(captcha.get('user_id', ''))
+    if user_id in clients_by_user:
+        return clients_by_user[user_id]
+
+    for client in clients:
+        user = getattr(client, 'user', None)
+        if user and str(user.id) == user_id:
+            clients_by_user[user_id] = client
+            return client
+
+
+def reload():
+    if not loop or not loop.is_running():
+        return
+
+    future = asyncio.run_coroutine_threadsafe(reload_accounts(), loop)
+    try:
+        future.result(timeout=60)
+    except Exception:
+        logger.exception('PokeMeow reload failed')
+
+
+async def reload_accounts():
+    raw = _raw_accounts()
+    if raw == _loaded_raw and len(clients) == len(raw) and all(not client.is_closed() for client in clients):
+        return
+
+    await asyncio.gather(*(client.stop_runtime() for client in clients), return_exceptions=True)
+
+    clients.clear()
+    clients_by_user.clear()
+    await start_accounts()

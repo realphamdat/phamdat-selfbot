@@ -1,6 +1,8 @@
 import os
 import random
 
+from modules.utils.component import Component
+
 
 class Channel:
     @staticmethod
@@ -12,8 +14,18 @@ class Channel:
         return rng
 
     @staticmethod
+    async def _resolve(client, channel_id):
+        channel = client.get_channel(channel_id)
+        if channel is not None:
+            return channel
+        try:
+            return await client.fetch_channel(channel_id)
+        except Exception:
+            return None
+
+    @staticmethod
     async def init_channel(client):
-        channels = client.config['channels_id']
+        channels = client.config['channel']['ids']
         if not channels:
             client.logger.error('No channels configured')
             return
@@ -23,11 +35,11 @@ class Channel:
             for other in client.clients
             if other is not client and other.current_channel_id is not None
         }
-        candidates = [int(c) for c in channels]
-        free = [c for c in candidates if c not in in_use] or candidates
+        candidates = [int(channel_id) for channel_id in channels]
+        free = [channel_id for channel_id in candidates if channel_id not in in_use] or candidates
 
         client.current_channel_id = Channel._rng(client).choice(free)
-        client.current_channel = client.get_channel(client.current_channel_id)
+        client.current_channel = await Channel._resolve(client, client.current_channel_id)
 
         if client.current_channel:
             await Channel.fetch_nickname(client)
@@ -47,16 +59,16 @@ class Channel:
     async def change_channel(client):
         if not client.can_run():
             return
-        channels = client.config['channels_id']
+        channels = client.config['channel']['ids']
         if len(channels) <= 1:
             return
 
-        available = [c for c in channels if int(c) != client.current_channel_id]
+        available = [int(channel_id) for channel_id in channels if int(channel_id) != client.current_channel_id]
         if not available:
             return
 
-        client.current_channel_id = Channel._rng(client).choice([int(c) for c in available])
-        client.current_channel = client.get_channel(client.current_channel_id)
+        client.current_channel_id = Channel._rng(client).choice(available)
+        client.current_channel = await Channel._resolve(client, client.current_channel_id)
 
         if client.current_channel:
             await Channel.fetch_nickname(client)
@@ -65,43 +77,23 @@ class Channel:
             client.logger.error(f'Channel {client.current_channel_id} not found')
 
     @staticmethod
-    async def change_when_mentioned(client, message):
-        if not client.can_run():
-            return
-        if message.author.bot:
-            return
-        if message.channel.id != client.current_channel_id:
-            return
-        if not message.mentions:
-            return
-
-        if any(m.id == client.user.id for m in message.mentions):
-            client.logger.info('Mentioned, changing channel')
-            await Channel.change_channel(client)
-
-    @staticmethod
     async def accept_challenge(client, message):
-        if not client.can_run():
+        if client.user.mention not in message.content or not message.embeds:
             return
-        if not client.is_owo_message(message):
-            return
-        if client.user.mention not in message.content:
-            return
-        if not message.embeds:
-            return
-        if not any('owo ab' in str(e.description) for e in message.embeds if e.description):
+        if not any(
+            'owo ab' in (embed.description or '').lower() or f'{client.prefix}ab' in (embed.description or '').lower()
+            for embed in message.embeds
+        ):
             return
 
         try:
-            if message.components and message.components[0].children:
-                await message.components[0].children[0].click()
+            buttons = [button for button in Component.buttons(message) if not button.disabled]
+            accept = next((button for button in buttons if button.custom_id == 'battle_accept'), None) or (buttons[0] if buttons else None)
+            if accept is not None:
+                await accept.click()
                 client.logger.info('Accepted battle challenge')
             else:
                 await message.channel.send(f'{client.prefix}ab')
                 client.logger.info(f'Sent {client.prefix}ab')
         except Exception:
             client.logger.exception('Failed to accept challenge')
-
-        if client.config['changing_channel']['when_challenge']:
-            client.logger.info('Challenged, changing channel')
-            await Channel.change_channel(client)

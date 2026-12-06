@@ -1,7 +1,7 @@
 def _children(node):
-    for attr in ('children', 'components'):
-        for child in getattr(node, attr, None) or ():
-            yield child
+    yield from getattr(node, 'children', None) or ()
+    yield from getattr(node, 'components', None) or ()
+    yield from getattr(node, 'items', None) or ()
     accessory = getattr(node, 'accessory', None)
     if accessory is not None:
         yield accessory
@@ -13,27 +13,32 @@ def _children(node):
 class Component:
     @staticmethod
     def walk(node):
+        yield node
         for child in _children(node):
-            yield child
             yield from Component.walk(child)
 
     @staticmethod
-    def descendants(message):
-        for component in getattr(message, 'components', None) or []:
+    def nodes(message):
+        for component in getattr(message, 'components', None) or ():
             yield from Component.walk(component)
 
     @staticmethod
-    def text(node):
-        parts = []
-        content = getattr(node, 'content', None)
-        if content:
-            parts.append(content)
-        for child in _children(node):
-            parts.append(Component.text(child))
+    def text(target):
+        if hasattr(target, 'embeds'):
+            return '\n'.join(part for part in map(Component.text, target.components or ()) if part)
+        parts = [getattr(target, 'content', None)]
+        parts.extend(Component.text(child) for child in _children(target))
         return '\n'.join(part for part in parts if part)
 
     @staticmethod
     def buttons(message):
-        for component in Component.descendants(message):
-            if hasattr(component, 'click'):
-                yield component
+        for node in Component.nodes(message):
+            if callable(getattr(node, 'click', None)) and node.url is None and node.sku_id is None:
+                yield node
+
+    @staticmethod
+    def media(message):
+        for node in Component.nodes(message):
+            media = getattr(node, 'media', None)
+            if media is not None:
+                yield media

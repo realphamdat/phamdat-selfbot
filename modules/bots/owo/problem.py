@@ -1,17 +1,12 @@
 class Problem:
     @staticmethod
     def check(client, message):
-        if not client.is_owo_message(message):
-            return
-
         content = message.content
 
         if 'You have been banned' in content:
             is_relevant = (
                 str(client.user.name) in content
-                or (client.owo_bot and hasattr(client.owo_bot, 'dm_channel')
-                    and client.owo_bot.dm_channel
-                    and message.channel.id == client.owo_bot.dm_channel.id)
+                or (client.owo_bot.dm_channel and message.channel.id == client.owo_bot.dm_channel.id)
             )
             if is_relevant:
                 client.is_blocked = True
