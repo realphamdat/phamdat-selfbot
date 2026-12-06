@@ -1,10 +1,26 @@
 import logging
+import re
 import sys
 import time
 from collections import deque
 
 _ws_handler = None
 _streams_hooked = False
+_ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
+
+
+def format_duration(seconds):
+    total = max(0, int(round(float(seconds))))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    parts = []
+    if hours:
+        parts.append(f'{hours}h')
+    if minutes:
+        parts.append(f'{minutes}m')
+    if secs or not parts:
+        parts.append(f'{secs}s')
+    return ' '.join(parts)
 
 
 class WebSocketHandler(logging.Handler):
@@ -47,10 +63,10 @@ class WebSocketHandler(logging.Handler):
 
     def get_buffer(self, limit=1000, before=None, after=None):
         if before is not None:
-            filtered = [e for e in self.buffer if e['seq'] < before]
+            filtered = [entry for entry in self.buffer if entry['seq'] < before]
             return filtered[-limit:], len(filtered) > limit
         if after is not None:
-            filtered = [e for e in self.buffer if e['seq'] > after]
+            filtered = [entry for entry in self.buffer if entry['seq'] > after]
             return filtered[:limit], len(filtered) > limit
         logs = list(self.buffer)
         return logs[-limit:], len(logs) > limit
@@ -70,14 +86,16 @@ class TerminalStream:
         self.line += text
         while '\n' in self.line:
             line, self.line = self.line.split('\n', 1)
-            if line.strip():
-                get_ws_handler().push(self.level, 'terminal', line)
+            cleaned = _ANSI_ESCAPE.sub('', line).strip()
+            if cleaned:
+                get_ws_handler().push(self.level, 'terminal', cleaned)
 
     def flush(self):
         self.stream.flush()
-        if self.line.strip():
-            get_ws_handler().push(self.level, 'terminal', self.line)
-            self.line = ''
+        cleaned = _ANSI_ESCAPE.sub('', self.line).strip()
+        if cleaned:
+            get_ws_handler().push(self.level, 'terminal', cleaned)
+        self.line = ''
 
 
 def get_ws_handler():
@@ -91,7 +109,7 @@ def get_ws_handler():
 def setup_logging():
     global _streams_hooked
     root = logging.getLogger()
-    root.setLevel(logging.INFO)
+    root.setLevel(logging.WARNING)
 
     try:
         sys.__stdout__.reconfigure(encoding='utf-8', errors='replace')
@@ -99,8 +117,8 @@ def setup_logging():
     except Exception:
         pass
 
-    for h in list(root.handlers):
-        root.removeHandler(h)
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
 
     console = logging.StreamHandler(sys.__stdout__)
     console.setLevel(logging.INFO)
@@ -110,7 +128,7 @@ def setup_logging():
     ))
 
     handler = get_ws_handler()
-    handler.setLevel(logging.INFO)
+    handler.setLevel(logging.DEBUG)
 
     root.addHandler(console)
     root.addHandler(handler)
@@ -120,13 +138,15 @@ def setup_logging():
         sys.stderr = TerminalStream(sys.__stderr__, 'ERROR')
         _streams_hooked = True
 
-    for name in ('werkzeug', 'engineio', 'socketio', 'discord'):
-        l = logging.getLogger(name)
-        l.setLevel(logging.WARNING)
-        l.propagate = True
+    for noisy_name in ('werkzeug', 'engineio', 'socketio', 'discord'):
+        noisy_logger = logging.getLogger(noisy_name)
+        noisy_logger.setLevel(logging.ERROR)
+        noisy_logger.propagate = True
 
     return handler
 
 
 def get_logger(name):
-    return logging.getLogger(name)
+    target = logging.getLogger(name)
+    target.setLevel(logging.DEBUG)
+    return target

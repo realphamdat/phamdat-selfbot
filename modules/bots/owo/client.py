@@ -98,7 +98,7 @@ class OWOClient(discord.Client):
 
     async def on_ready(self):
         if not self.logger:
-            self.logger = get_logger(self.user.name)
+            self.logger = get_logger(f'owo.{self.user.name}')
 
         self.owo_bot = self.get_user(self.BOT_ID)
         if not self.owo_bot:
@@ -107,13 +107,13 @@ class OWOClient(discord.Client):
             except Exception:
                 self.owo_bot = None
         if not self.owo_bot:
-            self.logger.critical('OWO bot not found, ensure the account shares a server with OWO')
+            self.logger.critical('OwO bot not found in any shared server')
             return
 
         try:
             await self.owo_bot.create_dm()
         except Exception:
-            self.logger.exception('Failed to open OWO DM')
+            self.logger.exception('Failed to open OwO DM')
 
         await Captcha.process_pending(self)
         await Channel.init_channel(self)

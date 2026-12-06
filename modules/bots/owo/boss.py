@@ -1,11 +1,11 @@
 import asyncio
-import datetime
 import time
 
 import discord
 
 from modules.bots.owo.daily import Daily
 from modules.utils.component import Component
+from modules.utils.logger import format_duration
 
 
 class Boss:
@@ -49,7 +49,7 @@ class Boss:
         except discord.HTTPException:
             watch_task.cancel()
             await asyncio.gather(watch_task, return_exceptions=True)
-            client.logger.exception('Failed to click boss fight')
+            client.logger.warning('Failed to click boss fight button')
             return
 
         client.logger.info(f'Joined boss battle in #{channel}')
@@ -78,4 +78,4 @@ class Boss:
 
         wait = Daily.reset_time(client.reset_at)
         client.cooldown_boss = wait + time.time()
-        client.logger.info(f'Run out of boss tickets (reset in {datetime.timedelta(seconds=wait)})')
+        client.logger.info(f'Out of boss tickets (reset in {format_duration(wait)})')

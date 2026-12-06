@@ -57,9 +57,9 @@ def _wait_url(page, text, timeout):
 def _vote(bot_id, token):
     path = find_browser()
     if not path:
-        logger.error('Browser not found for voting')
+        logger.error('Chrome for Testing binary not found')
         return False
-    logger.info(f'Voting for bot {bot_id}')
+    logger.debug(f'Starting vote for bot {bot_id}')
 
     vote_url = f'https://top.gg/bot/{bot_id}/vote'
     login_url = f'https://top.gg/auth/login?redir=%2Fbot%2F{bot_id}%2Fvote'
@@ -69,7 +69,7 @@ def _vote(bot_id, token):
         for attempt in range(3):
             if _stop.is_set():
                 return False
-            logger.info(f'Attempt {attempt + 1}/3, opening login')
+            logger.debug(f'Opening login (attempt {attempt + 1}/3)')
             page.get(login_url)
             if not page.wait.ele_displayed('xpath://button[contains(., "Login with Discord")]', timeout=25):
                 continue
@@ -78,11 +78,11 @@ def _vote(bot_id, token):
                 break
         auth = page.url
         if 'discord.com/oauth2/authorize' not in auth:
-            logger.error('No oauth url')
+            logger.warning('Failed to reach Discord OAuth page')
             return False
-        logger.info('Discord authorize ok')
+        logger.debug('Discord OAuth page loaded')
 
-        r = curl.post(
+        response = curl.post(
             'https://discord.com/api/v9/oauth2/authorize?' + urlparse(auth).query,
             headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/111.0',
                      'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.5',
@@ -90,37 +90,37 @@ def _vote(bot_id, token):
                      'Referer': auth, 'Authorization': token,
                      'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin'},
             json={'permissions': '0', 'authorize': True}, impersonate='chrome', timeout=30)
-        if r.status_code != 200:
-            logger.error(f'Consent failed ({r.status_code})')
+        if response.status_code != 200:
+            logger.warning(f'Discord OAuth consent failed (HTTP {response.status_code})')
             return False
-        logger.info('Oauth consent ok')
+        logger.debug('Discord OAuth consent accepted')
 
         if _stop.is_set():
             return False
-        page.get(r.json()['location'])
+        page.get(response.json()['location'])
         page.wait.doc_loaded(timeout=20)
         if _stop.is_set():
             return False
         page.get(vote_url)
         page.wait.doc_loaded(timeout=20)
-        logger.info('On vote page')
+        logger.debug('Vote page loaded')
 
         _dismiss_consent(page)
         button = _wait_vote_ready(page)
         if button == 'already':
-            logger.info('Already voted')
+            logger.debug('Already voted within current 12h window')
             return True
         if button is None:
-            logger.warning('Vote button never became ready within timeout')
+            logger.warning('Vote button did not become ready before timeout')
             return False
 
         if not _click_vote(page, button):
             logger.warning('Failed to click vote button')
             return False
-        logger.info('Clicked, waiting for confirmation...')
+        logger.debug('Vote button clicked, awaiting confirmation')
 
         success = _wait_confirmation(page)
-        logger.info(f'Vote: {success}')
+        logger.debug(f'Vote confirmation result: {success}')
         time.sleep(1)
         return success
     finally:
@@ -211,6 +211,6 @@ def _wait_confirmation(page):
 def vote(bot_id, token):
     with _lock:
         if _stop.is_set():
-            logger.warning('Vote skipped (stop requested)')
+            logger.debug('Vote skipped (stop requested)')
             return False
         return _vote(bot_id, token)

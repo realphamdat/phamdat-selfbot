@@ -71,6 +71,6 @@ class Channel:
 
             if client.current_channel:
                 await Channel.fetch_nickname(client)
-                client.logger.info(f'Changed to #{client.current_channel.name} ({client.current_channel_id})')
+                client.logger.info(f'Switched to #{client.current_channel.name} ({client.current_channel_id})')
             else:
                 client.logger.error(f'Channel {client.current_channel_id} not found')

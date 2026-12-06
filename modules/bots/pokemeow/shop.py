@@ -149,7 +149,7 @@ class Shop:
     def stop_out_of_balls(client, broke=False):
         client.is_blocked = True
         if broke:
-            client.logger.critical('Not enough PokeCoins and out of balls, macro stopped')
+            client.logger.critical('Out of balls and insufficient PokeCoins, macro stopped')
         else:
             client.logger.critical('Out of balls and auto-buy disabled, macro stopped')
 
@@ -206,7 +206,7 @@ class Shop:
             await asyncio.sleep(random.uniform(1.2, 2.0))
             command = f'{client.prefix}shop buy {SHOP_IDS[ball]} {amount}'
             await client.send_command(channel, command)
-            client.logger.info(f'Sent {command} ({ball})')
+            client.logger.debug(f'Sent {command} ({ball})')
 
             try:
                 response = await client.wait_for(
@@ -223,7 +223,7 @@ class Shop:
             if any(keyword in body for keyword in ('not enough pokecoins', 'not enough', "don't have enough", 'cannot afford', 'insufficient')):
                 hit_broke = True
                 client.broke_balls[ball] = time.time() + 1800
-                client.logger.warning(f'Not enough PokeCoins to buy {amount}x {ball}')
+                client.logger.warning(f'Insufficient PokeCoins for {amount}x {ball}')
                 continue
             if 'bought' in body or 'purchased' in body:
                 bought_any = True

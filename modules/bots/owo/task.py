@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import random
 import time
 
@@ -12,6 +11,7 @@ from modules.bots.owo.spam import Spam
 from modules.bots.owo.gem import Gem
 from modules.bots.owo.gamble import Gamble
 from modules.bots.owo.channel import Channel
+from modules.utils.logger import format_duration
 
 
 class TaskManager:
@@ -62,7 +62,7 @@ class TaskManager:
             await asyncio.sleep(random.uniform(5, 10))
             self._tasks.append(asyncio.create_task(coro_func()))
 
-        self.client.logger.info('All tasks started')
+        self.client.logger.debug(f'Initialized {len(self._tasks)} background task(s)')
 
     def create_background(self, coro, name=None):
         task = asyncio.create_task(coro, name=name)
@@ -77,7 +77,7 @@ class TaskManager:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
-        self.client.logger.info('All tasks stopped')
+        self.client.logger.debug('Stopped all background tasks')
 
     async def _loop_channel(self):
         try:
@@ -85,12 +85,12 @@ class TaskManager:
                 channel = self.client.config['channel']
                 if self.client.can_run() and len(channel['ids']) > 1:
                     cooldown = random.randint(int(channel['cooldown']['min']), int(channel['cooldown']['max']))
-                    self.client.logger.info(f'Next channel change in {datetime.timedelta(seconds=cooldown)}')
+                    self.client.logger.debug(f'Next channel rotation in {format_duration(cooldown)}')
                     await asyncio.sleep(cooldown)
                     try:
                         await Channel.change_channel(self.client)
                     except Exception:
-                        self.client.logger.exception('Channel change error')
+                        self.client.logger.exception('Channel rotation error')
                 else:
                     await asyncio.sleep(random.uniform(30, 60))
         except asyncio.CancelledError:
@@ -103,7 +103,7 @@ class TaskManager:
                     try:
                         if await Checklist.check(self.client):
                             wait = Checklist.schedule(self.client)
-                            self.client.logger.info(f'Next checklist check in {datetime.timedelta(seconds=wait)}')
+                            self.client.logger.debug(f'Next checklist check in {format_duration(wait)}')
                             await asyncio.sleep(wait)
                     except Exception:
                         self.client.logger.exception('Checklist error')
@@ -220,7 +220,7 @@ class TaskManager:
 
         action = random.choice(self.client.owo_actions)
         await self.client.current_channel.send(f'{self.client.prefix}{action} {self.client.owo_bot.mention}')
-        self.client.logger.info(f'Offline check: sent {self.client.prefix}{action} {self.client.owo_bot.mention}')
+        self.client.logger.debug(f'Offline check: sent {self.client.prefix}{action}')
 
         try:
             await self.client.wait_for(
@@ -228,11 +228,11 @@ class TaskManager:
                 check=lambda message: message.author.id == self.client.owo_bot.id,
                 timeout=5,
             )
-            self.client.logger.info('OWO bot is online')
+            self.client.logger.debug('OwO bot is online')
         except asyncio.TimeoutError:
             wait = random.randint(300, 600)
-            self.client.logger.warning(f'OWO bot is offline, pausing for {datetime.timedelta(seconds=wait)}')
+            self.client.logger.warning(f'OwO appears offline, pausing for {format_duration(wait)}')
             self.client.paused = True
             await asyncio.sleep(wait)
             self.client.paused = False
-            self.client.logger.info('Resuming after offline pause')
+            self.client.logger.info('Resumed after offline pause')

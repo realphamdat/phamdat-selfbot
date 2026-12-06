@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import random
 import time
 
@@ -9,6 +8,7 @@ from modules.bots.pokemeow.catchbot import Catchbot
 from modules.bots.pokemeow.vote import Vote
 from modules.bots.pokemeow.hunt import Hunt
 from modules.bots.pokemeow.fish import Fish
+from modules.utils.logger import format_duration
 
 
 class TaskManager:
@@ -41,7 +41,7 @@ class TaskManager:
             await asyncio.sleep(random.uniform(2, 5))
             self._tasks.append(asyncio.create_task(coro_func()))
 
-        self.client.logger.info('All tasks started')
+        self.client.logger.debug(f'Initialized {len(self._tasks)} background task(s)')
 
     async def stop(self):
         self._running = False
@@ -51,7 +51,7 @@ class TaskManager:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
-        self.client.logger.info('All tasks stopped')
+        self.client.logger.debug('Stopped all background tasks')
 
     async def _loop_channel(self):
         try:
@@ -59,12 +59,12 @@ class TaskManager:
                 channel = self.client.config['channel']
                 if self.client.can_run() and len(channel['ids']) > 1:
                     cooldown = random.randint(int(channel['cooldown']['min']), int(channel['cooldown']['max']))
-                    self.client.logger.info(f'Next channel change in {datetime.timedelta(seconds=cooldown)}')
+                    self.client.logger.debug(f'Next channel rotation in {format_duration(cooldown)}')
                     await asyncio.sleep(cooldown)
                     try:
                         await Channel.change_channel(self.client)
                     except Exception:
-                        self.client.logger.exception('Channel change error')
+                        self.client.logger.exception('Channel rotation error')
                 else:
                     await asyncio.sleep(random.uniform(30, 60))
         except asyncio.CancelledError:

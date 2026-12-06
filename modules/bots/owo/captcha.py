@@ -145,7 +145,7 @@ class Captcha:
             try:
                 wrong = cache.get_wrong_answers(client.bot_name, client.user.id)
                 if answer in wrong:
-                    client.logger.warning('Answer already known as wrong, skipping')
+                    client.logger.warning('Duplicate wrong captcha answer ignored')
                     return False
 
                 client._current_captcha_id = captcha.get('id')
@@ -153,21 +153,21 @@ class Captcha:
 
                 if client.owo_bot:
                     await Captcha._send_dm(client, answer)
-                    client.logger.info('Sent image captcha answer')
+                    client.logger.debug('Submitted image captcha answer')
                     return True
-                client.logger.error('OWO bot not ready')
+                client.logger.error('OwO DM unavailable for captcha answer')
             except Exception:
                 client.logger.exception('Failed to send image captcha answer')
             return False
 
         if captcha_type == 'hcaptcha' and answer:
-            client.logger.info('hCaptcha token received, attempting to verify')
+            client.logger.debug('Verifying hCaptcha token')
             solver = CaptchaSolver(client.token, client.owo_bot.id)
 
             for attempt in range(3):
                 oauth_session = await solver.get_oauth()
                 if not oauth_session:
-                    client.logger.warning(f'OAuth attempt {attempt + 1}/3 failed')
+                    client.logger.warning(f'OAuth retry {attempt + 1}/3 failed')
                     if attempt < 2:
                         await asyncio.sleep(5 * (attempt + 1))
                     continue
@@ -185,17 +185,17 @@ class Captcha:
                     await Captcha.mark_solved(client)
                     return True
 
-                client.logger.warning(f'Verification attempt {attempt + 1}/3 failed')
+                client.logger.warning(f'hCaptcha verification retry {attempt + 1}/3 failed')
                 if attempt < 2:
                     await asyncio.sleep(3)
 
-            client.logger.error('hCaptcha verification failed after all retries')
+            client.logger.error('hCaptcha verification failed after 3 attempts')
             await solver.reset_hcaptcha()
             cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
             ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
             return False
 
-        client.logger.error(f'Unsupported captcha: type={captcha_type}')
+        client.logger.error(f'Unsupported captcha type: {captcha_type}')
         return False
 
     @staticmethod

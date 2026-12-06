@@ -108,7 +108,7 @@ async def notify(client, captcha_type, message_url, data, expires_in=None):
     ws.emit('captcha_new', payload)
     ws.emit('captcha_count', {'count': count()})
     ws.emit('notification', {'title': f'Captcha [{client.bot_name}] - {user.display_name}', 'body': f'{captcha_type} captcha detected!', 'tag': f'captcha-{user.id}'})
-    client.logger.warning(f'Captcha sent to web ({captcha_type})')
+    client.logger.debug(f'Captcha queued on web UI ({captcha_type})')
 
     webhook = (read_json('data/settings.json', {}) or {}).get('discord_webhook')
     if webhook:

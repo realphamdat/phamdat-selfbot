@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import glob
 import io
 import os
@@ -10,6 +9,8 @@ import time
 import aiohttp
 import numpy as np
 from PIL import Image
+
+from modules.utils.logger import format_duration
 
 
 class Huntbot:
@@ -78,7 +79,7 @@ class Huntbot:
             return
 
         await client.current_channel.send(f'{client.prefix}hb 1d')
-        client.logger.info(f'Sent {client.prefix}hb 1d')
+        client.logger.debug(f'Sent {client.prefix}hb 1d')
 
         try:
             message = await client.wait_for(
@@ -100,7 +101,7 @@ class Huntbot:
                 if minutes:
                     wait = int(minutes[0]) * 60
                     client.cooldown_huntbot = wait + time.time()
-                    client.logger.info(f'Huntbot password reset in {datetime.timedelta(seconds=wait)}')
+                    client.logger.info(f'Huntbot password resets in {format_duration(wait)}')
 
             elif 'Here is your password!' in content and nickname in content and message.attachments:
                 answer = await Huntbot.solve_password(message.attachments[0].url)
@@ -110,7 +111,7 @@ class Huntbot:
                 if not client.can_run() or not client.current_channel:
                     return
                 await client.current_channel.send(f'{client.prefix}hb 1d {answer}')
-                client.logger.info(f'Sent {client.prefix}hb 1d {answer}')
+                client.logger.debug(f'Sent {client.prefix}hb 1d {answer}')
 
                 try:
                     verify = await client.wait_for(
@@ -123,7 +124,7 @@ class Huntbot:
                         timeout=5,
                     )
                     if 'YOU SPENT' in verify.content:
-                        client.logger.info('Huntbot submitted successfully')
+                        client.logger.info(f'Huntbot started (password: {answer})')
                     elif 'Wrong password' in verify.content:
                         client.logger.warning('Huntbot wrong password')
                 except asyncio.TimeoutError:
@@ -139,10 +140,10 @@ class Huntbot:
                 else:
                     wait = 3600
                 client.cooldown_huntbot = wait + time.time()
-                client.logger.info(f'Huntbot returns in {datetime.timedelta(seconds=wait)}')
+                client.logger.info(f'Huntbot active (returns in {format_duration(wait)})')
 
             elif 'BACK WITH' in content:
                 client.logger.info('Claimed huntbot')
 
         except asyncio.TimeoutError:
-            client.logger.warning('Huntbot claim timeout')
+            client.logger.warning('Huntbot response timeout')

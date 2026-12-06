@@ -99,10 +99,9 @@ def api_start():
         return flask.jsonify({'ok': False, 'error': 'Already running'})
     try:
         bot_manager.start()
-        logger.info('Started via web')
         return flask.jsonify({'ok': True})
     except Exception:
-        logger.exception('Failed to start')
+        logger.exception('Failed to start macro')
         return flask.jsonify({'ok': False, 'error': 'Failed to start'}), 500
 
 
@@ -112,10 +111,9 @@ def api_stop():
         return flask.jsonify({'ok': False, 'error': 'Bot manager not initialized'}), 500
     try:
         bot_manager.stop()
-        logger.info('Stopped via web')
         return flask.jsonify({'ok': True})
     except Exception:
-        logger.exception('Failed to stop')
+        logger.exception('Failed to stop macro')
         return flask.jsonify({'ok': False, 'error': 'Failed to stop'}), 500
 
 
@@ -203,7 +201,7 @@ def api_data_write():
         if filename.endswith('.json'):
             validate_json_text(content)
         write_text(filepath, content)
-        logger.info(f'File saved: {filename}')
+        logger.info(f'Saved data/{filename}')
         if bot_manager and not bot_manager.is_running():
             threading.Thread(target=bot_manager.reload, daemon=True).start()
         return flask.jsonify({'ok': True})
@@ -240,22 +238,7 @@ def _get_lan_ip():
 
 
 def run_server(host, port):
-    local_url = f'http://localhost:{port}'
-    loopback_url = f'http://127.0.0.1:{port}'
     lan_ip = _get_lan_ip()
-    urls = [local_url]
-    if loopback_url not in urls:
-        urls.append(loopback_url)
-    if lan_ip:
-        urls.append(f'http://{lan_ip}:{port}')
-
-    logger.info('Website server started')
-    logger.info(f'  Local:    {urls[0]} (this computer)')
-    if len(urls) > 1:
-        logger.info(f'  Loopback: {urls[1]} (this computer)')
-    if lan_ip:
-        logger.info(f'  Network:  {urls[-1]} (devices on the same network)')
-    else:
-        logger.info('  Network:  LAN address unavailable')
-    logger.info(f'  Binding:  {host}:{port} (0.0.0.0 means all network interfaces)')
+    lan_suffix = f' (LAN: http://{lan_ip}:{port})' if lan_ip else ''
+    logger.info(f'Web server listening on http://localhost:{port}{lan_suffix}')
     socketio.run(app, host=host, port=port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)

@@ -4,6 +4,8 @@ import re
 import time
 from zoneinfo import ZoneInfo
 
+from modules.utils.logger import format_duration
+
 
 class Daily:
     @staticmethod
@@ -49,7 +51,7 @@ class Daily:
 
             channel = client.current_channel
             await client.send_command(channel, f'{client.prefix}daily')
-            client.logger.info(f'Sent {client.prefix}daily')
+            client.logger.debug(f'Sent {client.prefix}daily')
 
             try:
                 message = await client.wait_for(
@@ -58,7 +60,7 @@ class Daily:
                     timeout=8,
                 )
             except asyncio.TimeoutError:
-                client.logger.warning('Daily claim timeout')
+                client.logger.warning('Daily response timeout')
                 return
 
             parts = [message.content or '']
@@ -81,6 +83,6 @@ class Daily:
             client.cooldown_daily = client.reset_at + 5
 
             if any(phrase in lower for phrase in ('must wait', 'next daily', 'already claimed', 'please wait')):
-                client.logger.info(f'Daily already claimed (next in {datetime.timedelta(seconds=wait)})')
+                client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
             else:
-                client.logger.info(f'Claimed daily (next in {datetime.timedelta(seconds=wait)})')
+                client.logger.info(f'Claimed daily (next in {format_duration(wait)})')

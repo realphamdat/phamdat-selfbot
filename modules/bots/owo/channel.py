@@ -72,7 +72,7 @@ class Channel:
 
         if client.current_channel:
             await Channel.fetch_nickname(client)
-            client.logger.info(f'Changed to #{client.current_channel.name} ({client.current_channel_id})')
+            client.logger.info(f'Switched to #{client.current_channel.name} ({client.current_channel_id})')
         else:
             client.logger.error(f'Channel {client.current_channel_id} not found')
 
@@ -91,9 +91,8 @@ class Channel:
             accept = next((button for button in buttons if button.custom_id == 'battle_accept'), None) or (buttons[0] if buttons else None)
             if accept is not None:
                 await accept.click()
-                client.logger.info('Accepted battle challenge')
             else:
                 await message.channel.send(f'{client.prefix}ab')
-                client.logger.info(f'Sent {client.prefix}ab')
+            client.logger.info('Accepted battle challenge')
         except Exception:
-            client.logger.exception('Failed to accept challenge')
+            client.logger.warning('Failed to accept battle challenge')

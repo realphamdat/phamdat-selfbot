@@ -5,7 +5,7 @@ import aiohttp
 from modules.utils.logger import get_logger
 from modules.utils.oauth import DiscordOAuth
 
-logger = get_logger('owo_oauth')
+logger = get_logger('owo.oauth')
 
 
 class CaptchaSolver:
@@ -69,13 +69,13 @@ class CaptchaSolver:
         for attempt in range(3):
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get('https://owobot.com/captcha', headers=headers) as resp:
-                        logger.info(f'Reset captcha page: {resp.status}')
+                    async with session.get('https://owobot.com/captcha', headers=headers) as response:
+                        logger.debug(f'Reset captcha page (HTTP {response.status})')
                         return
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                logger.warning(f'Reset hcaptcha attempt {attempt + 1}/3 failed: {exc}')
+                logger.warning(f'Reset hCaptcha retry {attempt + 1}/3: {exc}')
                 if attempt < 2:
                     await asyncio.sleep(5 * (attempt + 1))
             except Exception:
-                logger.exception('Failed to reset hcaptcha')
+                logger.exception('Failed to reset hCaptcha')
                 return

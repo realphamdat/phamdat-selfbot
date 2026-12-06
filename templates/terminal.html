@@ -49,12 +49,12 @@
 .log-line { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all; }
 .log-line.hidden { display: none; }
 .log-time { color: var(--text-muted); flex-shrink: 0; min-width: 58px; }
-.log-level { flex-shrink: 0; min-width: 48px; font-weight: 600; }
+.log-level { flex-shrink: 0; min-width: 66px; font-weight: 600; }
 .log-level.DEBUG { color: var(--text-muted); }
 .log-level.INFO { color: var(--blue); }
 .log-level.WARNING { color: var(--yellow); }
 .log-level.ERROR { color: var(--red); }
-.log-level.CRITICAL { color: var(--red); }
+.log-level.CRITICAL { color: #ff4d6d; font-weight: 700; text-decoration: underline; }
 .log-name { color: var(--text-muted); flex-shrink: 0; }
 .log-msg { color: var(--text-primary); flex: 1; }
 
@@ -147,12 +147,13 @@
 {% endblock %}
 {% block extra_js %}
 <script>
-    const ALL_LEVELS = ['INFO','WARNING','ERROR','CRITICAL','DEBUG'];
+    const ALL_LEVELS = ['DEBUG','INFO','WARNING','ERROR','CRITICAL'];
+    const DEFAULT_LEVELS = ['INFO','WARNING','ERROR','CRITICAL'];
     const chat = s => document.querySelector(s);
 
     let isRunning=false, startTime=null, runtimeInterval=null, autoScroll=true;
     let oldestLogSeq=null, loadingLogs=false, logEndReached=false;
-    let activeLevels=new Set(ALL_LEVELS), knownNames=new Set(), activeNames=new Set();
+    let activeLevels=new Set(DEFAULT_LEVELS), knownNames=new Set(), activeNames=new Set();
     let searchQuery='', searchMode='smart', searchTimer=null;
     let maxRenderedSeq=0, initialLoaded=false, liveQueue=[], flushId=null;
     const seenSeqs = new Set();
@@ -184,13 +185,13 @@
     function buildLevelChips() {
         const box = chat('#levelChips');
         box.innerHTML = '';
-        box.appendChild(makeChip('All', true, () => {
+        box.appendChild(makeChip('All', activeLevels.size === ALL_LEVELS.length, () => {
             if (activeLevels.size === ALL_LEVELS.length) activeLevels.clear();
             else ALL_LEVELS.forEach(v => activeLevels.add(v));
             refreshLevelChips(); applyFilters();
         }));
         ALL_LEVELS.forEach(level => {
-            const c = makeChip(level, true, () => {
+            const c = makeChip(level, activeLevels.has(level), () => {
                 activeLevels.has(level) ? activeLevels.delete(level) : activeLevels.add(level);
                 refreshLevelChips(); applyFilters();
             });
@@ -257,7 +258,7 @@
         l.className = 'log-line';
         Object.assign(l.dataset, { level: e.level, name: e.name, msg: e.message, seq: e.seq });
         if (!matchesFilter(e)) l.classList.add('hidden');
-        l.innerHTML = `<span class="log-time">${e.time}</span><span class="log-level ${e.level}">${e.level.padEnd(5)}</span><span class="log-name">[${e.name}]</span><span class="log-msg">${escapeHtml(e.message)}</span>`;
+        l.innerHTML = `<span class="log-time">${e.time}</span><span class="log-level ${e.level}">${e.level}</span><span class="log-name">[${escapeHtml(e.name)}]</span><span class="log-msg">${escapeHtml(e.message)}</span>`;
         return l;
     }
 

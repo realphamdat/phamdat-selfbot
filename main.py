@@ -7,7 +7,7 @@ from app import socketio, set_bot_manager, run_server
 def main():
     setup_logging()
     logger = get_logger('main')
-    logger.info('Initializing')
+    logger.info('Starting')
 
     set_socketio(socketio)
     get_ws_handler().set_socketio(socketio)

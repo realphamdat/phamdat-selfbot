@@ -1,6 +1,5 @@
 import asyncio
 import collections
-import datetime
 import random
 import re
 import time
@@ -9,7 +8,7 @@ import discord
 
 from modules.utils.component import Component
 from modules.utils.data_store import read_lines
-from modules.utils.logger import get_logger
+from modules.utils.logger import format_duration, get_logger
 from modules.bots.karuta import ocr
 
 logger = get_logger('karuta')
@@ -96,9 +95,9 @@ class Coordinator:
                         try:
                             await channel.send(text)
                             self._last_spam_user = sender.user.id
-                            sender.logger.info(f'Sent chat message in #{channel}')
+                            sender.logger.info(f'Sent chat in #{channel}')
                         except discord.HTTPException:
-                            sender.logger.warning('Failed to send Karuta spam message')
+                            sender.logger.warning('Failed to send chat message')
                     cooldown = spam_config.get('cooldown') or {'min': 10, 'max': 20}
                     await asyncio.sleep(random.uniform(float(cooldown['min']), float(cooldown['max'])))
                 else:
@@ -127,7 +126,7 @@ class Coordinator:
 
             channel = await client.resolve_channel(drop_channel_id)
             if channel is None:
-                client.logger.error(f'Karuta drop channel {drop_channel_id} not found')
+                client.logger.error(f'Drop channel {drop_channel_id} not found')
                 client.drop_ready_at = time.time() + 300
                 return
 
@@ -136,7 +135,7 @@ class Coordinator:
             client.drop_ready_at = time.time() + wait
 
             await channel.send(f'{client.prefix}d')
-            client.logger.info(f'Sent {client.prefix}d (next in {datetime.timedelta(seconds=int(wait))})')
+            client.logger.info(f'Sent {client.prefix}d (next in {format_duration(wait)})')
             await asyncio.sleep(random.uniform(2.0, 4.0))
 
     @staticmethod
@@ -175,7 +174,7 @@ class Coordinator:
                         client.grab_ready_at = time.time() + GRAB_COOLDOWN
                         card_match = re.search(r'took the \*\*(.+?)\*\* card', content, re.IGNORECASE)
                         card_label = card_match.group(1) if card_match else 'card'
-                        client.logger.info(f'Grabbed {card_label} (grab cooldown 10m)')
+                        client.logger.info(f'Grabbed {card_label} (cooldown 10m)')
                         break
             return
 
@@ -191,10 +190,10 @@ class Coordinator:
                     if client.user and client.user.id == user_id:
                         if 'before grabbing' in lower:
                             client.grab_ready_at = time.time() + wait
-                            client.logger.info(f'Grab on cooldown ({wait}s)')
+                            client.logger.warning(f'Grab on cooldown ({format_duration(wait)})')
                         else:
                             client.drop_ready_at = time.time() + wait
-                            client.logger.info(f'Drop on cooldown ({wait}s)')
+                            client.logger.warning(f'Drop on cooldown ({format_duration(wait)})')
                         break
             return
 
@@ -234,23 +233,22 @@ class Coordinator:
         try:
             cards = await ocr.fetch_and_parse(message.attachments[0].url, card_count=card_count)
         except Exception:
-            logger.exception('Karuta OCR failed')
+            logger.exception('Drop OCR failed')
             return
 
         if not cards or message.id in self._expired_drops:
             return
 
         summary = ', '.join(f"#{card['index'] + 1} {card['name']} [{card['series']}] (#{card['print']})" for card in cards)
-        logger.info(f'Drop detected: {summary}')
-
         selected = ocr.select_cards(cards, self.config.get('filter') or {}, self.characters, self.series_list)
         if not selected:
-            logger.info('No cards matched filter, skipping drop')
+            logger.debug(f'Drop skipped: {summary}')
             return
 
+        logger.info(f'Drop matched: {summary}')
         ready = self._grab_ready_clients()
         if not ready:
-            logger.info('Matching card(s) found, but all accounts are on grab cooldown')
+            logger.warning('Matching card(s) found, all accounts on grab cooldown')
             return
 
         ordered_accounts = []
@@ -312,9 +310,9 @@ class Coordinator:
             if selected_button is not None:
                 try:
                     await selected_button.click()
-                    client.logger.info(f"Attempting grab #{index + 1}: {card['name']} (#{card['print']})")
+                    client.logger.debug(f"Attempting grab #{index + 1}: {card['name']} (#{card['print']})")
                 except discord.HTTPException:
-                    client.logger.warning('Failed to click Karuta card button')
+                    client.logger.warning('Failed to click card button')
                 return
 
         if not emoji:
@@ -339,6 +337,6 @@ class Coordinator:
         reaction_emoji = matched_reaction.emoji if matched_reaction is not None else emoji
         try:
             await target.add_reaction(reaction_emoji)
-            client.logger.info(f"Attempting grab #{index + 1}: {card['name']} (#{card['print']})")
+            client.logger.debug(f"Attempting grab #{index + 1}: {card['name']} (#{card['print']})")
         except discord.HTTPException:
-            client.logger.warning('Failed to react to Karuta drop')
+            client.logger.warning('Failed to react to card drop')

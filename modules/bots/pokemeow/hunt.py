@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import random
 import re
 import time
@@ -8,6 +7,7 @@ import discord
 
 from modules.bots.pokemeow.daily import Daily
 from modules.bots.pokemeow.shop import Shop, extract_pokemon_name, normalize_name, parse_rarity, select_ball_button
+from modules.utils.logger import format_duration
 
 
 class Hunt:
@@ -30,7 +30,7 @@ class Hunt:
             channel = client.current_channel
             await client.send_command(channel, f'{client.prefix}p')
             client.cooldown_hunt = Hunt._next_cooldown(client)
-            client.logger.info(f'Sent {client.prefix}p')
+            client.logger.debug(f'Sent {client.prefix}p')
 
             try:
                 message = await client.wait_for(
@@ -51,14 +51,14 @@ class Hunt:
                 return
 
             if 'out of balls' in combined_lower:
-                client.logger.warning('Out of balls, attempting to restock from shop')
+                client.logger.warning('Out of balls, restocking from shop')
                 await Shop.check_and_buy(client, out_of_balls=True)
                 return
 
             if 'catch limit' in combined_lower or 'reached your daily catch' in combined_lower or 'have reached the daily' in combined_lower:
                 wait = Daily.reset_time(client.reset_at)
                 client.cooldown_hunt = time.time() + wait
-                client.logger.warning(f'Daily catch limit reached (reset in {datetime.timedelta(seconds=wait)})')
+                client.logger.warning(f'Daily catch limit reached (reset in {format_duration(wait)})')
                 return
 
             if any(keyword in content_lower for keyword in ('please wait', 'type slower', 'must wait', 'already spawned', 'spawned first')):
@@ -100,7 +100,7 @@ class Hunt:
             await asyncio.sleep(random.uniform(0.4, 0.9))
             try:
                 await button.click()
-                client.logger.info(f'Wild {name} ({rarity}) -> {chosen_ball}')
+                client.logger.debug(f'Wild {name} ({rarity}) -> {chosen_ball}')
             except discord.HTTPException:
                 waiter.cancel()
                 await asyncio.gather(waiter, return_exceptions=True)
@@ -120,10 +120,10 @@ class Hunt:
 
             after_description = (after.embeds[0].description if after.embeds and after.embeds[0].description else '').lower()
             if 'caught' in after_description:
-                client.logger.info(f'Caught {name}!')
+                client.logger.info(f'Caught {name} ({rarity}) [{chosen_ball}]')
             elif 'broke out' in after_description:
-                client.logger.info(f'{name} broke out')
+                client.logger.info(f'{name} ({rarity}) broke out [{chosen_ball}]')
             else:
-                client.logger.info(f'{name} fled')
+                client.logger.info(f'{name} ({rarity}) fled [{chosen_ball}]')
 
             await Shop.check_and_buy(client, after, extra_missing=extra_missing)

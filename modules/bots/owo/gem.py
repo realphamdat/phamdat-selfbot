@@ -1,10 +1,10 @@
 import asyncio
-import datetime
 import random
 import re
 import time
 
 from modules.bots.owo.daily import Daily
+from modules.utils.logger import format_duration
 
 
 class Gem:
@@ -14,12 +14,12 @@ class Gem:
             client.no_gem = True
             wait = Daily.reset_time(client.reset_at)
             client.no_gem_since = wait + time.time()
-            client.logger.info(f'No gem available, retry in {datetime.timedelta(seconds=wait)}')
+            client.logger.info(f'No gems left, retry in {format_duration(wait)}')
             return
         if not client.can_run() or not client.current_channel:
             return
         await client.current_channel.send(f'{client.prefix}use {gem_to_use}')
-        client.logger.info(f'Sent {client.prefix}use {gem_to_use}')
+        client.logger.info(f'Equipped gems: {gem_to_use}')
         try:
             await client.wait_for(
                 'message',
@@ -127,7 +127,7 @@ class Gem:
         if not client.can_run() or not client.current_channel:
             return []
         await client.current_channel.send(f'{client.prefix}inv')
-        client.logger.info(f'Sent {client.prefix}inv')
+        client.logger.debug(f'Sent {client.prefix}inv')
         try:
             message = await client.wait_for(
                 'message',
@@ -140,7 +140,7 @@ class Gem:
             client.inventory_str = message.content
             return [int(item) for item in re.findall(r'`(.*?)`', message.content) if item.isnumeric()]
         except asyncio.TimeoutError:
-            client.logger.warning("Couldn't get inventory")
+            client.logger.warning('Inventory response timeout')
             return []
 
     @staticmethod
@@ -154,7 +154,7 @@ class Gem:
         if client.cooldown_glitch > time.time():
             return
         await client.current_channel.send(f'{client.prefix}dt')
-        client.logger.info(f'Sent {client.prefix}dt')
+        client.logger.debug(f'Sent {client.prefix}dt')
         try:
             message = await client.wait_for(
                 'message',
@@ -176,10 +176,10 @@ class Gem:
                 else:
                     duration = 600
                 client.cooldown_glitch = duration + time.time()
-                client.logger.info(f'Glitch is available for {datetime.timedelta(seconds=duration)}')
+                client.logger.info(f'Double-time glitch active ({format_duration(duration)})')
             elif 'not available' in message.content:
                 wait = random.randint(600, 1200)
-                client.logger.info(f"Glitch isn't available, retry in {datetime.timedelta(seconds=wait)}")
+                client.logger.debug(f'Double-time glitch unavailable, retry in {format_duration(wait)}')
                 await asyncio.sleep(wait)
         except asyncio.TimeoutError:
-            client.logger.warning("Couldn't get glitch message")
+            client.logger.warning('Double-time check timeout')

@@ -1,9 +1,9 @@
 import asyncio
-import datetime
 import random
 import re
 
 from modules.utils import cache, ws
+from modules.utils.logger import format_duration
 from modules.utils.onnx import OnnxSolver
 
 _solver = OnnxSolver('assets/pokemeow/captcha.onnx', '0123456789', 320, 0.35)
@@ -38,7 +38,7 @@ class Captcha:
             client.is_blocked = True
             if client.captcha_pending:
                 await Captcha.mark_solved(client, action='deleted')
-            client.logger.critical('Permanently banned on PokeMeow, macro stopped')
+            client.logger.critical('Permanently banned, macro stopped')
             return True
 
         if 'temporarily banned' in lower:
@@ -48,7 +48,7 @@ class Captcha:
             wait = wait or 3600
             if client.captcha_pending:
                 await Captcha.mark_solved(client, action='deleted')
-            client.logger.warning(f'Temporarily banned, pausing for {datetime.timedelta(seconds=wait)}')
+            client.logger.warning(f'Temporarily banned, pausing for {format_duration(wait)}')
             asyncio.create_task(Captcha._pause_for(client, wait))
             return True
 
@@ -61,7 +61,7 @@ class Captcha:
             await asyncio.sleep(seconds)
         finally:
             client.paused = False
-            client.logger.info('Resuming after temporary ban')
+            client.logger.info('Resumed after temporary ban')
 
     @staticmethod
     async def detect(client, message):
@@ -90,7 +90,7 @@ class Captcha:
         client._last_captcha_url = None
         client._current_answer = ''
         client._wrong_for_current_image.clear()
-        client.logger.warning('PokeMeow captcha detected')
+        client.logger.warning('Image captcha detected')
 
         await cache.notify(
             client, 'image', message.jump_url,
@@ -137,7 +137,7 @@ class Captcha:
                 'action': 'wrong',
                 'image_url': new_url,
             })
-            client.logger.warning('Wrong PokeMeow captcha answer')
+            client.logger.warning('Wrong captcha answer')
 
             if new_url and new_url != client._last_captcha_url:
                 await Captcha._try_auto_solve(client, new_url)
@@ -165,11 +165,11 @@ class Captcha:
             try:
                 answer = await _solver.solve(image_url, max_count=6)
             except Exception:
-                client.logger.exception('PokeMeow ONNX captcha solver error')
+                client.logger.exception('ONNX captcha solver error')
                 return
 
             if not answer:
-                client.logger.warning(f'Solver returned empty answer on attempt {attempt_number}/{max_attempts}')
+                client.logger.warning(f'Auto-solver returned empty answer ({attempt_number}/{max_attempts})')
                 return
 
             await asyncio.sleep(random.uniform(1.5, 2.5))
@@ -211,12 +211,12 @@ class Captcha:
             return False
         clean_answer = str(answer).strip()
         if clean_answer in client._wrong_for_current_image:
-            client.logger.warning('Answer already failed for current captcha image, skipping')
+            client.logger.warning('Duplicate wrong answer for current captcha image ignored')
             return False
 
         channel = client._captcha_channel or client.current_channel
         if not channel:
-            client.logger.error('PokeMeow channel not ready for captcha answer')
+            client.logger.error('Channel unavailable for captcha answer')
             return False
 
         try:
@@ -224,7 +224,7 @@ class Captcha:
             sent = await channel.send(clean_answer)
             if hasattr(client, 'record_sent'):
                 client.record_sent(sent)
-            client.logger.info('Sent web captcha answer')
+            client.logger.debug('Submitted web captcha answer')
             return True
         except Exception:
             client.logger.exception('Failed to send web captcha answer')

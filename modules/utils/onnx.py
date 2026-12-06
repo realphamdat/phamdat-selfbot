@@ -7,6 +7,8 @@ import numpy as np
 import onnxruntime
 from PIL import Image
 
+onnxruntime.set_default_logger_severity(3)
+
 
 class OnnxSolver:
     def __init__(self, model_path, classes, size, conf):

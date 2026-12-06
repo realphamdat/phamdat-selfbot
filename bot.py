@@ -47,7 +47,7 @@ class BotManager:
                 extension.start()
             _running = True
             self._start_time = time.time()
-        logger.info('Started')
+        logger.info('Macro started')
 
     def stop(self):
         global _running
@@ -61,7 +61,7 @@ class BotManager:
             topgg.stop()
             _running = False
             self._start_time = None
-        logger.info('Stopped')
+        logger.info('Macro stopped')
 
     def shutdown(self):
         for bot in BOTS.values():

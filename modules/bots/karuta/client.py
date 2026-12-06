@@ -4,7 +4,7 @@ import random
 import discord
 
 from modules.utils import topgg
-from modules.utils.logger import get_logger
+from modules.utils.logger import format_duration, get_logger
 
 
 class KarutaClient(discord.Client):
@@ -46,14 +46,14 @@ class KarutaClient(discord.Client):
 
     async def on_ready(self):
         if not self.logger:
-            self.logger = get_logger(self.user.name)
+            self.logger = get_logger(f'karuta.{self.user.name}')
 
         if self._on_ready_done:
             self.logger.info('Reconnected')
             return
 
         self._on_ready_done = True
-        self.logger.info('Ready on Karuta')
+        self.logger.info('Ready')
         await self.coordinator.on_client_ready(self)
 
         if self.config.get('vote'):
@@ -67,17 +67,17 @@ class KarutaClient(discord.Client):
             while True:
                 if self.can_run():
                     try:
-                        self.logger.info('Voting on top.gg')
+                        self.logger.debug('Voting on top.gg')
                         if await asyncio.to_thread(topgg.vote, self.BOT_ID, self.token):
-                            self.logger.info('Voted (next in 12h)')
+                            self.logger.info('Voted on top.gg (next in 12h)')
                             await asyncio.sleep(12 * 3600)
                             continue
                         wait = random.randint(600, 1200)
-                        self.logger.warning(f'Vote failed, retry in {wait}s')
+                        self.logger.warning(f'Top.gg vote failed, retry in {format_duration(wait)}')
                         await asyncio.sleep(wait)
                         continue
                     except Exception:
-                        self.logger.exception('Karuta vote error')
+                        self.logger.exception('Vote error')
                 await asyncio.sleep(random.uniform(30, 60))
         except asyncio.CancelledError:
             pass
@@ -90,7 +90,7 @@ class KarutaClient(discord.Client):
                     try:
                         await self.coordinator.try_drop(self)
                     except Exception:
-                        self.logger.exception('Karuta drop error')
+                        self.logger.exception('Drop error')
                 await asyncio.sleep(random.uniform(15, 30))
         except asyncio.CancelledError:
             pass

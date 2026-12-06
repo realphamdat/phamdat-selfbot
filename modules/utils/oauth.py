@@ -34,18 +34,18 @@ class DiscordOAuth:
         for attempt in range(retries + 1):
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.post(url, headers=headers, json={'permissions': permissions, 'authorize': True}) as resp:
-                        if resp.status == 200:
-                            return (await resp.json()).get('location')
-                        logger.error(f'OAuth authorize failed: {resp.status}')
+                    async with session.post(url, headers=headers, json={'permissions': permissions, 'authorize': True}) as response:
+                        if response.status == 200:
+                            return (await response.json()).get('location')
+                        logger.error(f'Authorize failed (HTTP {response.status})')
                         return None
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                logger.warning(f'OAuth authorize attempt {attempt + 1}/{retries + 1} failed: {exc}')
+                logger.warning(f'Authorize retry {attempt + 1}/{retries + 1}: {exc}')
                 if attempt == retries:
                     return None
                 await asyncio.sleep(2 ** attempt)
             except Exception:
-                logger.exception('OAuth authorize failed')
+                logger.exception('Authorize error')
                 return None
 
     @staticmethod
@@ -68,34 +68,34 @@ class DiscordOAuth:
         for attempt in range(retries + 1):
             session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(), timeout=timeout)
             try:
-                async with session.get(location, headers=headers, allow_redirects=False) as resp:
-                    if resp.status in (302, 307):
+                async with session.get(location, headers=headers, allow_redirects=False) as response:
+                    if response.status in (302, 307):
                         return session
-                    logger.error(f'OAuth redirect failed: {resp.status}')
+                    logger.error(f'Redirect failed (HTTP {response.status})')
                     await session.close()
                     return None
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                logger.warning(f'OAuth redirect attempt {attempt + 1}/{retries + 1} failed: {exc}')
+                logger.warning(f'Redirect retry {attempt + 1}/{retries + 1}: {exc}')
                 await session.close()
                 if attempt == retries:
                     return None
                 await asyncio.sleep(2 ** attempt)
             except Exception:
-                logger.exception('OAuth redirect failed')
+                logger.exception('Redirect error')
                 await session.close()
                 return None
 
     @staticmethod
     async def post_json(session, url, payload, headers=None):
         try:
-            async with session.post(url, headers=headers or {}, json=payload, timeout=aiohttp.ClientTimeout(total=30, connect=10)) as resp:
-                if resp.status == 200:
+            async with session.post(url, headers=headers or {}, json=payload, timeout=aiohttp.ClientTimeout(total=30, connect=10)) as response:
+                if response.status == 200:
                     return True
-                logger.error(f'OAuth POST failed: {resp.status}')
+                logger.error(f'POST failed (HTTP {response.status})')
                 return False
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            logger.warning(f'OAuth POST failed: {exc}')
+            logger.warning(f'POST failed: {exc}')
             return False
         except Exception:
-            logger.exception('OAuth POST error')
+            logger.exception('POST error')
             return False

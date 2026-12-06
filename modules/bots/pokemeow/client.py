@@ -132,7 +132,7 @@ class PokeMeowClient(discord.Client):
 
     async def on_ready(self):
         if not self.logger:
-            self.logger = get_logger(self.user.name)
+            self.logger = get_logger(f'pokemeow.{self.user.name}')
 
         await Captcha.process_pending(self)
         await Channel.init_channel(self)

@@ -61,33 +61,33 @@ async def start_accounts():
     _loaded_raw = raw
     accounts = {token: deep_merge(OWO_DEFAULT_CONFIG, config) for token, config in raw.items()}
     if not accounts:
-        logger.warning('No OWO accounts configured')
+        logger.debug('No accounts configured')
         return
 
     total = len(accounts)
+    logger.info(f'Connecting {total} account(s)')
     for index, (token_text, config) in enumerate(accounts.items(), 1):
         client = OWOClient(token=token_text, config=config, clients=clients, interaction=interaction)
         clients.append(client)
-        asyncio.create_task(run_client(client, token_text), name=f'owo_account_{index}')
-        logger.info(f'Initializing account ({index}/{total})')
+        asyncio.create_task(run_client(client, token_text, index), name=f'owo_account_{index}')
 
 
-async def run_client(client, token_text):
+async def run_client(client, token_text, index=1):
     try:
         await client.start(token_text)
     except asyncio.CancelledError:
         pass
     except Exception as exc:
-        logger.warning(f'OWO client error: {exc}')
+        logger.error(f'Account #{index} client error: {exc}')
     finally:
         if not client.is_closed():
             try:
                 await client.close()
             except Exception:
-                logger.exception('Failed to close OWO client')
+                logger.exception('Failed to close client')
         if client.user is None and client in clients:
             clients.remove(client)
-            logger.warning('Removed account that failed to log in')
+            logger.error(f'Account #{index} failed to log in, removed')
 
 
 def start_macro():
@@ -95,7 +95,8 @@ def start_macro():
         return False
     for client in clients:
         client.macro_enabled = True
-    logger.info('OWO macro started')
+    if clients:
+        logger.debug(f'Macro enabled ({len(clients)} account(s))')
     return True
 
 
@@ -103,7 +104,8 @@ def stop_macro():
     for client in clients:
         client.macro_enabled = False
         client.reset_quest_state()
-    logger.info('OWO macro stopped')
+    if clients:
+        logger.debug('Macro paused')
 
 
 def shutdown():
@@ -119,7 +121,7 @@ def shutdown():
         try:
             future.result(timeout=20)
         except Exception:
-            logger.exception('OWO shutdown failed')
+            logger.exception('Shutdown failed')
         loop.call_soon_threadsafe(loop.stop)
 
     if thread and thread.is_alive():
@@ -177,7 +179,7 @@ def reload():
     try:
         future.result(timeout=60)
     except Exception:
-        logger.exception('OWO reload failed')
+        logger.exception('Reload failed')
 
 
 async def reload_accounts():

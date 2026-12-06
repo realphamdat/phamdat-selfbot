@@ -76,7 +76,7 @@ class Checklist:
         if not client.can_run() or not client.current_channel:
             return False
         await client.current_channel.send(f'{client.prefix}cl')
-        client.logger.info(f'Sent {client.prefix}cl')
+        client.logger.debug(f'Sent {client.prefix}cl')
 
         try:
             message = await client.wait_for(
@@ -88,12 +88,11 @@ class Checklist:
                 timeout=5,
             )
         except asyncio.TimeoutError:
-            client.logger.warning('Daily checklist fetch timeout')
+            client.logger.warning('Daily checklist response timeout')
             return False
 
         daily = Checklist.scan(message)
         client.cookie_available = bool(daily[1])
-        client.logger.info(f'Cookie is {client.cookie_available}')
         await Checklist._claim(client, message)
         await asyncio.sleep(1.5)
 
@@ -101,13 +100,15 @@ class Checklist:
         if any(item.custom_id == 'quest_tabs_weekly' and not item.disabled for item in Component.buttons(message)):
             weekly_message = await Checklist._switch_to_weekly(client, message)
             if weekly_message is None:
-                client.logger.warning('Weekly checklist fetch timeout')
+                client.logger.warning('Weekly checklist response timeout')
                 return False
             week = Checklist.scan(weekly_message)
             await Checklist._claim(client, weekly_message)
 
         client.checklist_spam = bool(daily[0] or week[0])
-        client.logger.info(f'Checklist turn {"ON" if client.checklist_spam else "OFF"} spam')
+        spam_state = 'ON' if client.checklist_spam else 'OFF'
+        cookie_state = 'ready' if client.cookie_available else 'done'
+        client.logger.info(f'Checklist synced (spam: {spam_state}, cookie: {cookie_state})')
         return True
 
     @staticmethod

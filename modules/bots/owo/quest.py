@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import random
 import re
 import time
@@ -8,6 +7,7 @@ import discord
 
 from modules.bots.owo.daily import Daily
 from modules.utils.component import Component
+from modules.utils.logger import format_duration
 
 SPAM_QUEST = [
     r"Say ['\"]owo['\"] [0-9,]+ times?!",
@@ -52,7 +52,7 @@ class Quest:
         ):
             return
 
-        client.logger.info(f'Finished quest: {", ".join(client.current_quest)}')
+        client.logger.info(f'Quest completed: {", ".join(client.current_quest)}')
         client.reset_quest_state()
 
     @staticmethod
@@ -73,11 +73,11 @@ class Quest:
         ))
         try:
             await button.click()
-            client.logger.info('Claimed quest')
+            client.logger.info('Claimed quest reward')
         except discord.HTTPException:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
-            client.logger.warning('Failed to claim quest')
+            client.logger.warning('Failed to claim quest reward')
             return message
 
         try:
@@ -147,7 +147,7 @@ class Quest:
                 return
 
             await channel.send(f'{client.prefix}q')
-            client.logger.info(f'Sent {client.prefix}q')
+            client.logger.debug(f'Sent {client.prefix}q')
 
             try:
                 message = await client.wait_for(
@@ -168,16 +168,16 @@ class Quest:
                     if skipped > 0:
                         wait = random.randint(1800, 3600)
                         client.cooldown_quest = time.time() + wait
-                        client.logger.info(f'No actionable quests ({skipped} skipped), retry in {datetime.timedelta(seconds=wait)}')
+                        client.logger.info(f'No actionable quests ({skipped} skipped, retry in {format_duration(wait)})')
                         return
                     body = Component.text(message).lower()
                     if done_or_locked > 0 or any(key in body for key in ('all quests', 'next quest', 'locked', '🔒')):
                         wait = Daily.reset_time(client.reset_at)
                         client.cooldown_quest = time.time() + wait
-                        client.logger.info(f'All quests done (next in {datetime.timedelta(seconds=wait)})')
+                        client.logger.info(f'All quests done (next in {format_duration(wait)})')
                         return
                     client.cooldown_quest = time.time() + 1800
-                    client.logger.warning('Could not parse quest log (ensure Quest Display is set to Text)')
+                    client.logger.warning('Quest log unreadable (set Quest Display to Text)')
                     return
 
                 if len(client.clients) == 1:
@@ -185,18 +185,18 @@ class Quest:
                     if not quests:
                         wait = Daily.reset_time(client.reset_at)
                         client.cooldown_quest = time.time() + wait
-                        client.logger.warning(f'No solo quest available (need multi-account) (next in {datetime.timedelta(seconds=wait)})')
+                        client.logger.warning(f'No solo quest available (next in {format_duration(wait)})')
                         return
 
                 client.current_quest = quests
                 client.doing_quest = True
                 for quest in quests:
-                    client.logger.info(f'Quest: {quest}')
+                    client.logger.info(f'Quest active: {quest}')
                     Quest.set_quest_flag(client, quest)
             except asyncio.TimeoutError:
-                client.logger.warning('Quest fetch timeout')
+                client.logger.warning('Quest response timeout')
             except Exception:
-                client.logger.exception('Quest fetch error')
+                client.logger.exception('Quest error')
 
     @staticmethod
     def set_spam_flags(client):

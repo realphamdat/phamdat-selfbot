@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import random
 import re
 import time
@@ -8,6 +7,7 @@ import discord
 
 from modules.bots.owo.daily import Daily
 from modules.utils.component import Component
+from modules.utils.logger import format_duration
 
 
 class Gamble:
@@ -74,7 +74,7 @@ class Gamble:
 
         amount = lottery['amount']
         await client.current_channel.send(f'{client.prefix}lottery {amount}')
-        client.logger.info(f'Sent {client.prefix}lottery {amount}')
+        client.logger.debug(f'Sent {client.prefix}lottery {amount}')
 
         try:
             await client.wait_for(
@@ -87,12 +87,12 @@ class Gamble:
                 timeout=5,
             )
         except asyncio.TimeoutError:
-            client.logger.warning('Lottery message timeout')
+            client.logger.warning('Lottery response timeout')
             return
 
         wait = Daily.reset_time(client.reset_at)
         client.cooldown_lottery = wait + time.time()
-        client.logger.info(f'Lottery ends in {datetime.timedelta(seconds=wait)}')
+        client.logger.info(f'Lottery entered ({amount}, ends in {format_duration(wait)})')
 
     @staticmethod
     async def play_slot(client):
@@ -104,7 +104,7 @@ class Gamble:
             client.bet_slot = int(client.config['gamble']['slot']['bet'])
 
         await client.current_channel.send(f'{client.prefix}s {client.bet_slot}')
-        client.logger.info(f'Sent {client.prefix}s {client.bet_slot}')
+        client.logger.debug(f'Sent {client.prefix}s {client.bet_slot}')
 
     @staticmethod
     async def play_coinflip(client):
@@ -116,7 +116,7 @@ class Gamble:
             client.bet_coinflip = int(client.config['gamble']['coinflip']['bet'])
 
         await client.current_channel.send(f'{client.prefix}cf {client.bet_coinflip}')
-        client.logger.info(f'Sent {client.prefix}cf {client.bet_coinflip}')
+        client.logger.debug(f'Sent {client.prefix}cf {client.bet_coinflip}')
 
     @staticmethod
     def _blackjack_action(player, soft, dealer):
@@ -147,7 +147,7 @@ class Gamble:
             client.bet_blackjack = int(client.config['gamble']['blackjack']['bet'])
 
         await client.current_channel.send(f'{client.prefix}bj {client.bet_blackjack}')
-        client.logger.info(f'Sent {client.prefix}bj {client.bet_blackjack}')
+        client.logger.debug(f'Sent {client.prefix}bj {client.bet_blackjack}')
 
         try:
             message = await client.wait_for(
@@ -161,7 +161,7 @@ class Gamble:
                 timeout=5,
             )
         except asyncio.TimeoutError:
-            client.logger.warning('Blackjack message timeout')
+            client.logger.warning('Blackjack response timeout')
             return
 
         await asyncio.sleep(1.2)
@@ -239,11 +239,16 @@ class Gamble:
                     else:
                         await message.add_reaction('🛑')
                     tag = f'{player}*' if soft else str(player)
-                    client.logger.info(f'Blackjack {tag} vs {dealer} ({action.capitalize()})')
+                    client.logger.debug(f'Blackjack {tag} vs {dealer} ({action})')
+                except discord.HTTPException:
+                    waiter.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
+                    client.logger.warning('Failed to act on blackjack hand')
+                    break
                 except Exception:
                     waiter.cancel()
                     await asyncio.gather(waiter, return_exceptions=True)
-                    client.logger.exception('Failed to act on blackjack')
+                    client.logger.exception('Blackjack action error')
                     break
 
                 try:
@@ -284,7 +289,7 @@ class Gamble:
             client.bet_highlow = int(highlow['bet'])
 
         await client.current_channel.send(f'{client.prefix}hl {client.bet_highlow}')
-        client.logger.info(f'Sent {client.prefix}hl {client.bet_highlow}')
+        client.logger.debug(f'Sent {client.prefix}hl {client.bet_highlow}')
 
         try:
             message = await client.wait_for(
@@ -293,7 +298,7 @@ class Gamble:
                 timeout=5,
             )
         except asyncio.TimeoutError:
-            client.logger.warning('HighLow message timeout')
+            client.logger.warning('HighLow response timeout')
             return
 
         seen_texts = set()
@@ -361,9 +366,9 @@ class Gamble:
                 try:
                     await button.click()
                 except discord.HTTPException:
-                    client.logger.exception('Failed to click highlow cashout')
+                    client.logger.warning('Failed to click HighLow cashout button')
                     return True
-                client.logger.info('HighLow cashed out')
+                client.logger.debug('HighLow cashed out')
                 return False
         client.logger.warning('HighLow cashout button not found')
         return True
@@ -382,9 +387,9 @@ class Gamble:
         try:
             await button.click()
         except discord.HTTPException:
-            client.logger.exception('Failed to click highlow guess')
+            client.logger.warning('Failed to click HighLow guess button')
             return True
-        client.logger.info(f'HighLow guessed {button.label}')
+        client.logger.debug(f'HighLow guessed {button.label}')
         return False
 
     @staticmethod

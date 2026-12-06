@@ -56,7 +56,7 @@ class Fish:
             channel = client.current_channel
             await client.send_command(channel, f'{client.prefix}f')
             client.cooldown_fish = Fish._next_cooldown(client)
-            client.logger.info(f'Sent {client.prefix}f')
+            client.logger.debug(f'Sent {client.prefix}f')
 
             try:
                 message = await client.wait_for(
@@ -72,7 +72,7 @@ class Fish:
             if 'captcha' in lower:
                 return
             if 'out of balls' in lower:
-                client.logger.warning('Out of balls, attempting to restock from shop')
+                client.logger.warning('Out of balls, restocking from shop')
                 await Shop.check_and_buy(client, out_of_balls=True)
                 return
             if 'please wait' in lower or 'type slower' in lower or 'must wait' in lower:
@@ -82,7 +82,7 @@ class Fish:
                 return
             if 'not even a nibble' in lower or 'got away' in lower:
                 client.cooldown_fish = Fish._next_cooldown(client)
-                client.logger.info('Not even a nibble')
+                client.logger.info('Fished: no nibble')
                 return
 
             if 'bite' not in lower and 'click the' not in lower and not list(Component.buttons(message)):
@@ -108,12 +108,12 @@ class Fish:
             if 'captcha' in lower:
                 return
             if 'out of balls' in lower:
-                client.logger.warning('Out of balls, attempting to restock from shop')
+                client.logger.warning('Out of balls, restocking from shop')
                 await Shop.check_and_buy(client, out_of_balls=True)
                 return
             if 'nibble' in lower or 'got away' in lower:
                 client.cooldown_fish = Fish._next_cooldown(client)
-                client.logger.info('Not even a nibble')
+                client.logger.info('Fished: no nibble')
                 return
 
             pull_button = next((button for button in Component.buttons(message) if not button.disabled), None)
@@ -154,12 +154,12 @@ class Fish:
             if 'captcha' in spawn_lower:
                 return
             if 'out of balls' in spawn_lower:
-                client.logger.warning('Out of balls, attempting to restock from shop')
+                client.logger.warning('Out of balls, restocking from shop')
                 await Shop.check_and_buy(client, out_of_balls=True)
                 return
             if 'got away' in spawn_lower:
                 client.cooldown_fish = Fish._next_cooldown(client)
-                client.logger.info('Fish got away')
+                client.logger.info('Fished: got away')
                 return
             if not spawn_message.embeds:
                 return
@@ -204,7 +204,7 @@ class Fish:
             await asyncio.sleep(random.uniform(0.4, 0.9))
             try:
                 await ball_button.click()
-                client.logger.info(f'Fished {name} ({rarity}) -> {chosen_ball}')
+                client.logger.debug(f'Fished {name} ({rarity}) -> {chosen_ball}')
             except discord.HTTPException:
                 result_waiter.cancel()
                 await asyncio.gather(result_waiter, return_exceptions=True)
@@ -224,10 +224,10 @@ class Fish:
 
             after_description = (after.embeds[0].description if after.embeds and after.embeds[0].description else '').lower()
             if 'caught' in after_description:
-                client.logger.info(f'Caught fish {name}!')
+                client.logger.info(f'Fished: caught {name} ({rarity}) [{chosen_ball}]')
             elif 'broke out' in after_description:
-                client.logger.info(f'Fish {name} broke out')
+                client.logger.info(f'Fished: {name} ({rarity}) broke out [{chosen_ball}]')
             else:
-                client.logger.info(f'Fish {name} fled')
+                client.logger.info(f'Fished: {name} ({rarity}) fled [{chosen_ball}]')
 
             await Shop.check_and_buy(client, after, extra_missing=extra_missing)

@@ -4,6 +4,8 @@ import re
 import time
 from zoneinfo import ZoneInfo
 
+from modules.utils.logger import format_duration
+
 
 class Daily:
     @staticmethod
@@ -28,15 +30,15 @@ class Daily:
             return
 
         await channel.send(f'{client.prefix}daily')
-        client.logger.info(f'Sent {client.prefix}daily')
+        client.logger.debug(f'Sent {client.prefix}daily')
 
         try:
             message = await client.wait_for(
                 'message',
-                check=lambda m: (
-                    client.is_owo_message(m, in_channel=True)
-                    and client.message_contains(m.content, all_of=[str(client.nickname)])
-                    and client.message_contains(m.content, any_of=['next daily', 'Nu'])
+                check=lambda item: (
+                    client.is_owo_message(item, in_channel=True)
+                    and client.message_contains(item.content, all_of=[str(client.nickname)])
+                    and client.message_contains(item.content, any_of=['next daily', 'Nu'])
                 ),
                 timeout=5,
             )
@@ -56,9 +58,9 @@ class Daily:
             client.cooldown_daily = client.reset_at + 5
 
             if 'next daily' in message.content:
-                client.logger.info(f'Claimed daily (next in {datetime.timedelta(seconds=wait)})')
+                client.logger.info(f'Claimed daily (next in {format_duration(wait)})')
             elif 'Nu' in message.content:
-                client.logger.info(f'Daily not ready (wait {datetime.timedelta(seconds=wait)})')
+                client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
 
         except asyncio.TimeoutError:
-            client.logger.warning('Daily claim timeout')
+            client.logger.warning('Daily response timeout')
