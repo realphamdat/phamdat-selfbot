@@ -58,7 +58,10 @@
   Required because one dependency is installed directly from GitHub.
 
 - **Chrome for Testing** – [googlechromelabs.github.io/chrome-for-testing](https://googlechromelabs.github.io/chrome-for-testing).  
-  Choose the build for your operating system (required for the top.gg voting feature). Reference image: [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)
+  Download the build for your OS and extract its folder (e.g. `chrome-win64/`) into the project root next to `main.py` (required for top.gg voting). Reference image: [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)
+
+- **Captcha Models** – [owo_captcha.onnx](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx) · [pokemeow_captcha.pt](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt).  
+  Download the models you need from [Releases](https://github.com/realphamdat/phamdat-selfbot/releases/tag/assets) and place them in `assets/models/`.
 
 **Get the code**
 
@@ -164,7 +167,7 @@ The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, bo
 |-----|------|---------|---------|
 | `prefix` | String | `"owo"` | Prefix for every OwO command |
 | `check_status` | Boolean | `true` | Pause the account if OwO seems offline |
-| `solve_image_captcha` | Boolean | `true` | Attempt local ONNX auto-solve on image captchas (still shown on web UI) |
+| `solve_image_captcha` | Boolean | `true` | Local auto-solve on image captchas (`assets/models/owo_captcha.onnx`, still shown on web UI) |
 | `channel` | Object | *(below)* | Working channels and rotation timer |
 | `checklist` | Boolean | `true` | Complete OwO daily and weekly checklists |
 | `quest` | Boolean | `true` | Complete OwO quests |
@@ -233,7 +236,7 @@ When **two or more** accounts are set up, friend quests (battle, cookie, pray, c
 <details>
 <summary><b>PokeMeow</b>  -  Bot  -  <code>data/bots/pokemeow.json</code></summary>
 
-Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name override, restocks empty balls from the shop, claims `;daily`, runs `;cb` and solves numeric captchas locally via ONNX with live web UI fallback.
+Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name override, restocks empty balls from the shop, claims `;daily`, runs `;cb` and solves numeric captchas locally via `pokemeow_captcha.pt` with live web UI fallback.
 
 ```json
 {
@@ -243,7 +246,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
             "ids": [123456789],
             "cooldown": { "min": 300, "max": 600 }
         },
-        "captcha": { "solve": true, "attempt": 3 },
+        "captcha": { "solve": true, "attempt": 4 },
         "pokemon": { "Crystal Onix": "masterball" }
     }
 }
@@ -255,7 +258,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 |-----|------|---------|---------|
 | `prefix` | String | `";"` | Prefix for PokeMeow commands |
 | `channel` | Object | `{"ids": [], "cooldown": {"min": 300, "max": 600}}` | Working channels and rotation timer |
-| `captcha` | Object | `{"solve": true, "attempt": 3}` | Local ONNX auto-solver switch and max attempts per captcha |
+| `captcha` | Object | `{"solve": true, "attempt": 4}` | Local auto-solver switch (`assets/models/pokemeow_captcha.pt`) and max attempts per captcha |
 | `vote` | Boolean | `true` | Vote PokeMeow on top.gg |
 | `daily` | Boolean | `true` | Claim `;daily` |
 | `catchbot` | Boolean | `true` | Claim and restart `;cb` |

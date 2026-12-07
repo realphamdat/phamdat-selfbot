@@ -11,7 +11,7 @@ from modules.utils.component import Component
 from modules.utils.onnx import OnnxSolver
 from modules.bots.owo.oauth import CaptchaSolver
 
-_solver = OnnxSolver('assets/owo/captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3)
+_solver = OnnxSolver('assets/models/owo_captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3)
 
 
 class Captcha:

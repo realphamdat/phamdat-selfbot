@@ -6,7 +6,7 @@ from modules.utils import cache, ws
 from modules.utils.logger import format_duration
 from modules.utils.yolo import YoloSolver
 
-_solver = YoloSolver('assets/pokemeow/captcha.pt', size=640, conf=0.25, iou=0.45)
+_solver = YoloSolver('assets/models/pokemeow_captcha.pt', size=640, conf=0.25, iou=0.45)
 
 
 class Captcha:
