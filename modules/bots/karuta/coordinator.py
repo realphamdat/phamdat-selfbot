@@ -30,6 +30,8 @@ class Coordinator:
         self._expired_drops = collections.deque(maxlen=300)
         self._claiming = set()
         self._drop_lock = asyncio.Lock()
+        self._pending_drop_messages = 0
+        self._last_drop_user_id = None
         self._spam_task = None
         self._last_spam_user = None
 
@@ -62,6 +64,30 @@ class Coordinator:
             for client in self.clients
             if client.can_run() and now >= client.grab_ready_at and client.user.id not in self._claiming
         ]
+
+    def _next_drop_client(self):
+        now = time.time()
+        ready = [client for client in self.clients if client.can_run() and now >= client.drop_ready_at]
+        if not ready:
+            return None
+
+        last_index = next(
+            (index for index, client in enumerate(self.clients)
+             if client.user and client.user.id == self._last_drop_user_id),
+            -1,
+        )
+        if last_index < 0:
+            return ready[0]
+
+        ordered = self.clients[last_index + 1:] + self.clients[:last_index + 1]
+        return next((client for client in ordered if client in ready), ready[0])
+
+    def _can_drop(self, client):
+        return (
+            self.config.get('drop', {}).get('enabled')
+            and not self._pending_drop_messages
+            and client is self._next_drop_client()
+        )
 
     def _watched_channels(self):
         channels = self.config.get('channel') or {}
@@ -106,22 +132,15 @@ class Coordinator:
             pass
 
     async def try_drop(self, client):
-        now = time.time()
-        if now < client.drop_ready_at or not client.can_run():
-            return
-        if not self.config.get('drop', {}).get('enabled'):
+        if not self._can_drop(client):
             return
 
         drop_channel_id = int(self.config.get('channel', {}).get('drop') or 0)
         if drop_channel_id <= 0:
             return
 
-        if not self._grab_ready_clients():
-            return
-
         async with self._drop_lock:
-            now = time.time()
-            if now < client.drop_ready_at or not client.can_run() or not self._grab_ready_clients():
+            if not self._can_drop(client):
                 return
 
             channel = await client.resolve_channel(drop_channel_id)
@@ -130,11 +149,15 @@ class Coordinator:
                 client.drop_ready_at = time.time() + 300
                 return
 
+            if not self._can_drop(client):
+                return
+
             cooldown = self.config.get('drop', {}).get('cooldown') or {'min': 1800, 'max': 3600}
             wait = random.uniform(float(cooldown['min']), float(cooldown['max']))
             client.drop_ready_at = time.time() + wait
 
             await channel.send(f'{client.prefix}d')
+            self._last_drop_user_id = client.user.id
             client.logger.info(f'Sent {client.prefix}d (next in {format_duration(wait)})')
             await asyncio.sleep(random.uniform(2.0, 4.0))
 
@@ -227,9 +250,17 @@ class Coordinator:
         if not self._ready_clients():
             return
 
+        self._pending_drop_messages += 1
         asyncio.create_task(self._process_drop(message, dropper, card_count))
 
     async def _process_drop(self, message, dropper, card_count):
+        try:
+            async with self._drop_lock:
+                await self._process_drop_locked(message, dropper, card_count)
+        finally:
+            self._pending_drop_messages -= 1
+
+    async def _process_drop_locked(self, message, dropper, card_count):
         try:
             cards = await ocr.fetch_and_parse(message.attachments[0].url, card_count=card_count)
         except Exception:
