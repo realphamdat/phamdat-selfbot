@@ -1,2 +1,2 @@
-# 1 character name per 1 line
+# 1 character name per line
 # Kamado Tanjiro

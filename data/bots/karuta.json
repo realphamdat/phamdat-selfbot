@@ -4,7 +4,7 @@
 
     "channel": {
         "drop": 1,
-        "spam": [2, 3]
+        "spam": [1, 2, 3]
     },
 
     "spam": {

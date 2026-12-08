@@ -42,7 +42,7 @@ class CaptchaSolver:
         return None
 
     @staticmethod
-    async def verify_captcha(oauth_session, captcha_token, retries=2, user_agent=None):
+    async def verify_captcha(oauth_session, captcha_token, retries=2):
         headers = {
             'Accept': 'application/json, text/plain, */*',
             'Accept-Language': 'en-US;en;q=0.8',
@@ -52,7 +52,7 @@ class CaptchaSolver:
             'Sec-Fetch-Dest': 'empty',
             'Sec-Fetch-Mode': 'cors',
             'Sec-Fetch-Site': 'same-origin',
-            'User-Agent': user_agent or DiscordOAuth.DEFAULT_HEADERS['User-Agent'],
+            'User-Agent': DiscordOAuth.DEFAULT_HEADERS['User-Agent'],
         }
         for attempt in range(retries):
             success = await DiscordOAuth.post_json(oauth_session, CaptchaSolver.VERIFY_URL, {'token': captcha_token}, headers)

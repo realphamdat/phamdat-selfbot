@@ -49,12 +49,12 @@
 
 ## CAPTCHA SOLVER
 
-Optional third-party services for automatic proxyless hCaptcha solving. Register through the links below to get an API key and add it to `captcha_solver` in `data/settings.json` (otherwise solve captchas manually on the web UI):
+Third-party services supported for automatic captcha solving (`captcha_solver` in `data/settings.json`). **If you appreciate this project and would like to support me, please register through my referral links below**:
 
-| Service | Sign Up | API Docs |
-|---|---|---|
-| **CaptchaSonic** | [captchasonic.com](https://captchasonic.com/?ref=ref_641d4049121aa24f) | [captchasonic.com/en/docs/api](https://captchasonic.com/en/docs/api) |
-| **NoneCap** | [nonecap.com](https://nonecap.com/r?c=E4ADWKKX) | [nonecap.com/api-reference](https://nonecap.com/api-reference/) |
+| | |
+|---|---|
+| **CaptchaSonic** | [captchasonic.com/?ref=ref_641d4049121aa24f](https://captchasonic.com/?ref=ref_641d4049121aa24f) |
+| **NoneCap** | [nonecap.com/r?c=E4ADWKKX](https://nonecap.com/r?c=E4ADWKKX) |
 
 ---
 
@@ -155,7 +155,7 @@ Plain-text files take one entry per line, and `#` starts a comment.
 <details>
 <summary><b>OwO</b>  -  Bot  -  <code>data/bots/owo.json</code></summary>
 
-The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling, local ONNX image captcha solving and automatic proxyless hCaptcha solving via `captcha_solver` in `data/settings.json`.
+The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling and captcha solving.
 
 ```json
 {
@@ -364,8 +364,6 @@ After a successful vote, the account waits 12 hours before voting again.
 
 Not keyed by token - one file for the whole tool. Optional.
 
-Configures global third-party captcha solver API keys and Discord webhook alerts. When any account hits a captcha, the web UI always shows it; if `captcha_solver` has valid API keys, supported captchas are also solved automatically without a proxy, and if `discord_webhook` is set to a valid webhook URL, a Discord alert is sent so you get pinged.
-
 ```json
 {
     "captcha_solver": {
@@ -379,21 +377,18 @@ Configures global third-party captcha solver API keys and Discord webhook alerts
 }
 ```
 
-**captcha_solver** - each service takes a **list** of API keys (tried in order; invalid or zero-balance keys are skipped automatically so the next key or service takes over):
+**captcha_solver** - map each service to a list of API keys (tried in order; invalid or empty-balance keys are skipped automatically):
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `captchasonic` | List | `[]` | API keys from [CaptchaSonic](https://captchasonic.com/?ref=ref_641d4049121aa24f) |
-| `nonecap` | List | `[]` | API keys from [NoneCap](https://nonecap.com/r?c=E4ADWKKX) |
+| `<service>` | List | `[]` | List of API keys for a supported [CAPTCHA SOLVER](#captcha-solver) service |
 
-**discord_webhook**:
+**discord_webhook** - sends a Discord alert with a link to the captcha message when any account hits a captcha:
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
 | `url` | String | *(none)* | Webhook URL that receives the alert |
 | `content` | String | `@everyone @here` | Mention text sent with the alert |
-
-Each alert sends your `content` mentions plus an embed titled **CAPTCHA DETECTED** with the account's name and a link to the captcha message.
 
 </details>
 

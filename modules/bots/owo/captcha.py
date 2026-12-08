@@ -131,30 +131,25 @@ class Captcha:
 
     @staticmethod
     def _start_hcaptcha_auto_solve(client):
-        if not client.config.get('solve_hcaptcha'):
-            return
-        if not solver.has_keys():
-            client.logger.debug('No captcha solver API keys configured, waiting for web solve')
+        if not client.config.get('solve_hcaptcha') or not solver.has_keys():
             return
         Captcha._cancel_hcaptcha_task(client)
         client._hcaptcha_task = asyncio.create_task(Captcha._auto_solve_hcaptcha(client))
 
     @staticmethod
     async def _auto_solve_hcaptcha(client):
-        excluded_keys = set()
-
         try:
             for attempt in range(1, MAX_HCAPTCHA_ATTEMPTS + 1):
+                if not client.captcha_pending or not solver.has_keys():
+                    return
+
+                provider, token = await solver.solve_hcaptcha(HCAPTCHA_PAGE_URL, HCAPTCHA_SITEKEY)
                 if not client.captcha_pending:
                     return
 
-                result = await solver.solve_hcaptcha(HCAPTCHA_PAGE_URL, HCAPTCHA_SITEKEY, excluded_keys)
-                if not client.captcha_pending:
-                    return
-
-                if not result:
-                    if not solver.has_keys(excluded_keys):
-                        client.logger.error('All configured captcha solver keys failed, waiting for web solve')
+                if not token:
+                    if not solver.has_keys():
+                        client.logger.error('All captcha solver keys failed, waiting for web solve')
                         return
                     if attempt < MAX_HCAPTCHA_ATTEMPTS:
                         await asyncio.sleep(3 * attempt)
@@ -163,10 +158,9 @@ class Captcha:
                 ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'processing'})
                 verified = await Captcha._verify_hcaptcha_token(
                     client,
-                    result['token'],
+                    token,
                     reset_on_fail=(attempt == MAX_HCAPTCHA_ATTEMPTS),
-                    solved_message=f"Auto-solved hCaptcha via {result['provider']}, resuming",
-                    user_agent=result['user_agent'],
+                    solved_message=f'Auto-solved hCaptcha ({provider}), resuming',
                 )
                 if verified:
                     return
@@ -186,15 +180,15 @@ class Captcha:
                 client._hcaptcha_task = None
 
     @staticmethod
-    async def _verify_hcaptcha_token(client, token, reset_on_fail=True, solved_message='hCaptcha verified, resuming', user_agent=None):
+    async def _verify_hcaptcha_token(client, token, reset_on_fail=True, solved_message='hCaptcha verified, resuming'):
         lock = getattr(client, '_captcha_lock', None)
         if lock is not None:
             async with lock:
-                return await Captcha._run_hcaptcha_verification(client, token, reset_on_fail, solved_message, user_agent)
-        return await Captcha._run_hcaptcha_verification(client, token, reset_on_fail, solved_message, user_agent)
+                return await Captcha._run_hcaptcha_verification(client, token, reset_on_fail, solved_message)
+        return await Captcha._run_hcaptcha_verification(client, token, reset_on_fail, solved_message)
 
     @staticmethod
-    async def _run_hcaptcha_verification(client, token, reset_on_fail, solved_message, user_agent=None):
+    async def _run_hcaptcha_verification(client, token, reset_on_fail, solved_message):
         if not client.captcha_pending:
             return True
 
@@ -209,7 +203,7 @@ class Captcha:
             return False
 
         try:
-            success = await verifier.verify_captcha(oauth_session, token, retries=1, user_agent=user_agent)
+            success = await verifier.verify_captcha(oauth_session, token, retries=1)
         except Exception:
             client.logger.exception('hCaptcha verification error')
             success = False
