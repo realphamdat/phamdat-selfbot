@@ -6,7 +6,7 @@ POKEMEOW_DEFAULT_CONFIG = {
         'cooldown': {'min': 300, 'max': 600},
     },
 
-    'captcha': {'solve': True, 'attempt': 4},
+    'captcha': {'solve': True, 'attempt': 3},
     'vote': True,
     'daily': True,
     'catchbot': True,
