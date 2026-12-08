@@ -2,6 +2,7 @@ OWO_DEFAULT_CONFIG = {
     'prefix': 'owo',
     'check_status': True,
     'solve_image_captcha': True,
+    'solve_hcaptcha': True,
 
     'channel': {
         'ids': [],

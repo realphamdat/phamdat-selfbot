@@ -6,15 +6,28 @@ import aiohttp
 import discord
 from PIL import Image
 
-from modules.utils import cache, ws
+from modules.utils import cache, solver, ws
 from modules.utils.component import Component
 from modules.utils.onnx import OnnxSolver
 from modules.bots.owo.oauth import CaptchaSolver
+
+HCAPTCHA_PAGE_URL = 'https://owobot.com/captcha'
+HCAPTCHA_SITEKEY = 'a6a1d5ce-612d-472d-8e37-7601408fbc09'
+MAX_HCAPTCHA_ATTEMPTS = 3
 
 _solver = OnnxSolver('assets/models/owo_captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3)
 
 
 class Captcha:
+    @staticmethod
+    def _cancel_hcaptcha_task(client):
+        task = getattr(client, '_hcaptcha_task', None)
+        current = asyncio.current_task()
+        if task and task is not current and not task.done():
+            task.cancel()
+        if task is not current:
+            client._hcaptcha_task = None
+
     @staticmethod
     async def get_image_height(attachment):
         if attachment.height is not None:
@@ -111,17 +124,117 @@ class Captcha:
         client.logger.warning('hCaptcha detected')
         await cache.notify(
             client, 'hcaptcha', message.jump_url,
-            {'render_type': 'widget', 'widget_provider': 'hcaptcha', 'sitekey': 'a6a1d5ce-612d-472d-8e37-7601408fbc09'},
+            {'render_type': 'widget', 'widget_provider': 'hcaptcha', 'sitekey': HCAPTCHA_SITEKEY},
             expires_in=600,
         )
+        Captcha._start_hcaptcha_auto_solve(client)
 
     @staticmethod
-    async def mark_solved(client):
+    def _start_hcaptcha_auto_solve(client):
+        if not client.config.get('solve_hcaptcha'):
+            return
+        if not solver.has_keys():
+            client.logger.debug('No captcha solver API keys configured, waiting for web solve')
+            return
+        Captcha._cancel_hcaptcha_task(client)
+        client._hcaptcha_task = asyncio.create_task(Captcha._auto_solve_hcaptcha(client))
+
+    @staticmethod
+    async def _auto_solve_hcaptcha(client):
+        excluded_keys = set()
+
+        try:
+            for attempt in range(1, MAX_HCAPTCHA_ATTEMPTS + 1):
+                if not client.captcha_pending:
+                    return
+
+                result = await solver.solve_hcaptcha(HCAPTCHA_PAGE_URL, HCAPTCHA_SITEKEY, excluded_keys)
+                if not client.captcha_pending:
+                    return
+
+                if not result:
+                    if not solver.has_keys(excluded_keys):
+                        client.logger.error('All configured captcha solver keys failed, waiting for web solve')
+                        return
+                    if attempt < MAX_HCAPTCHA_ATTEMPTS:
+                        await asyncio.sleep(3 * attempt)
+                    continue
+
+                ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'processing'})
+                verified = await Captcha._verify_hcaptcha_token(
+                    client,
+                    result['token'],
+                    reset_on_fail=(attempt == MAX_HCAPTCHA_ATTEMPTS),
+                    solved_message=f"Auto-solved hCaptcha via {result['provider']}, resuming",
+                    user_agent=result['user_agent'],
+                )
+                if verified:
+                    return
+
+                if attempt < MAX_HCAPTCHA_ATTEMPTS and client.captcha_pending:
+                    ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
+                    await asyncio.sleep(3)
+
+            if client.captcha_pending:
+                client.logger.warning(f'Reached max hCaptcha auto-solve attempts ({MAX_HCAPTCHA_ATTEMPTS}), waiting for web solve')
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            client.logger.exception('Failed to auto-solve hCaptcha')
+        finally:
+            if getattr(client, '_hcaptcha_task', None) is asyncio.current_task():
+                client._hcaptcha_task = None
+
+    @staticmethod
+    async def _verify_hcaptcha_token(client, token, reset_on_fail=True, solved_message='hCaptcha verified, resuming', user_agent=None):
+        lock = getattr(client, '_captcha_lock', None)
+        if lock is not None:
+            async with lock:
+                return await Captcha._run_hcaptcha_verification(client, token, reset_on_fail, solved_message, user_agent)
+        return await Captcha._run_hcaptcha_verification(client, token, reset_on_fail, solved_message, user_agent)
+
+    @staticmethod
+    async def _run_hcaptcha_verification(client, token, reset_on_fail, solved_message, user_agent=None):
+        if not client.captcha_pending:
+            return True
+
+        client.logger.debug('Verifying hCaptcha token')
+        verifier = CaptchaSolver(client.token, client.owo_bot.id)
+        oauth_session = await verifier.get_oauth()
+        if not oauth_session:
+            client.logger.error('Failed to establish OwO OAuth session for hCaptcha')
+            if reset_on_fail and client.captcha_pending:
+                cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
+                ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
+            return False
+
+        try:
+            success = await verifier.verify_captcha(oauth_session, token, retries=1, user_agent=user_agent)
+        except Exception:
+            client.logger.exception('hCaptcha verification error')
+            success = False
+        finally:
+            await oauth_session.close()
+
+        if success:
+            await Captcha.mark_solved(client, solved_message)
+            return True
+
+        client.logger.warning('hCaptcha token rejected by owobot.com')
+        if reset_on_fail and client.captcha_pending:
+            await verifier.reset_hcaptcha()
+            cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
+            ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
+        return False
+
+    @staticmethod
+    async def mark_solved(client, message='Captcha solved, resuming'):
         client.captcha_pending = False
         client._current_captcha_id = None
         client._current_answer = ''
+        Captcha._cancel_hcaptcha_task(client)
         cache.resolve(client.bot_name, client.user.id, 'solved')
-        client.logger.info('Captcha solved, resuming')
+        client.logger.info(message)
 
     @staticmethod
     async def process_pending(client):
@@ -136,6 +249,8 @@ class Captcha:
         for captcha in account_pending:
             if captcha.get('status') == 'solved' and captcha.get('answer'):
                 await Captcha.handle_web_solve(client, captcha, captcha.get('answer'))
+            elif captcha.get('type') == 'hcaptcha' and client.captcha_pending:
+                Captcha._start_hcaptcha_auto_solve(client)
 
     @staticmethod
     async def handle_web_solve(client, captcha, answer=None):
@@ -161,39 +276,8 @@ class Captcha:
             return False
 
         if captcha_type == 'hcaptcha' and answer:
-            client.logger.debug('Verifying hCaptcha token')
-            solver = CaptchaSolver(client.token, client.owo_bot.id)
-
-            for attempt in range(3):
-                oauth_session = await solver.get_oauth()
-                if not oauth_session:
-                    client.logger.warning(f'OAuth retry {attempt + 1}/3 failed')
-                    if attempt < 2:
-                        await asyncio.sleep(5 * (attempt + 1))
-                    continue
-
-                try:
-                    success = await solver.verify_captcha(oauth_session, answer)
-                except Exception:
-                    client.logger.exception('hCaptcha verification error')
-                    success = False
-                finally:
-                    await oauth_session.close()
-
-                if success:
-                    client.logger.info('hCaptcha verified via owobot.com')
-                    await Captcha.mark_solved(client)
-                    return True
-
-                client.logger.warning(f'hCaptcha verification retry {attempt + 1}/3 failed')
-                if attempt < 2:
-                    await asyncio.sleep(3)
-
-            client.logger.error('hCaptcha verification failed after 3 attempts')
-            await solver.reset_hcaptcha()
-            cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
-            ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
-            return False
+            Captcha._cancel_hcaptcha_task(client)
+            return await Captcha._verify_hcaptcha_token(client, answer, reset_on_fail=True)
 
         client.logger.error(f'Unsupported captcha type: {captcha_type}')
         return False
@@ -203,5 +287,6 @@ class Captcha:
         client.captcha_pending = False
         client._current_captcha_id = None
         client._current_answer = ''
+        Captcha._cancel_hcaptcha_task(client)
         client.logger.info('Captcha cleared, resuming')
         return True

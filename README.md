@@ -47,6 +47,17 @@
 
 ---
 
+## CAPTCHA SOLVER
+
+Optional third-party services for automatic proxyless hCaptcha solving. Register through the links below to get an API key and add it to `captcha_solver` in `data/settings.json` (otherwise solve captchas manually on the web UI):
+
+| Service | Sign Up | API Docs |
+|---|---|---|
+| **CaptchaSonic** | [captchasonic.com](https://captchasonic.com/?ref=ref_641d4049121aa24f) | [captchasonic.com/en/docs/api](https://captchasonic.com/en/docs/api) |
+| **NoneCap** | [nonecap.com](https://nonecap.com/r?c=E4ADWKKX) | [nonecap.com/api-reference](https://nonecap.com/api-reference/) |
+
+---
+
 ## INSTALLATION
 
 **Requirements**
@@ -144,13 +155,14 @@ Plain-text files take one entry per line, and `#` starts a comment.
 <details>
 <summary><b>OwO</b>  -  Bot  -  <code>data/bots/owo.json</code></summary>
 
-The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling and local ONNX image captcha solving.
+The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling, local ONNX image captcha solving and automatic proxyless hCaptcha solving via `captcha_solver` in `data/settings.json`.
 
 ```json
 {
     "YOUR_TOKEN": {
         "prefix": "owo",
         "solve_image_captcha": true,
+        "solve_hcaptcha": true,
         "channel": {
             "ids": [123456789],
             "cooldown": { "min": 300, "max": 600 }
@@ -168,6 +180,7 @@ The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, bo
 | `prefix` | String | `"owo"` | Prefix for every OwO command |
 | `check_status` | Boolean | `true` | Pause the account if OwO seems offline |
 | `solve_image_captcha` | Boolean | `true` | Local auto-solve on image captchas (`assets/models/owo_captcha.onnx`, still shown on web UI) |
+| `solve_hcaptcha` | Boolean | `true` | Auto-solve hCaptchas via `captcha_solver` in `data/settings.json` (falls back to web UI) |
 | `channel` | Object | *(below)* | Working channels and rotation timer |
 | `checklist` | Boolean | `true` | Complete OwO daily and weekly checklists |
 | `quest` | Boolean | `true` | Complete OwO quests |
@@ -351,16 +364,29 @@ After a successful vote, the account waits 12 hours before voting again.
 
 Not keyed by token - one file for the whole tool. Optional.
 
-When any account hits a captcha, the web app already shows it. If `discord_webhook` is set to a valid webhook URL, the tool also posts a Discord alert so you get pinged.
+Configures global third-party captcha solver API keys and Discord webhook alerts. When any account hits a captcha, the web UI always shows it; if `captcha_solver` has valid API keys, supported captchas are also solved automatically without a proxy, and if `discord_webhook` is set to a valid webhook URL, a Discord alert is sent so you get pinged.
 
 ```json
 {
+    "captcha_solver": {
+        "captchasonic": ["KEY_1", "KEY_2"],
+        "nonecap": ["KEY_1"]
+    },
     "discord_webhook": {
         "url": "https://discord.com/api/webhooks/...",
         "content": "@everyone @here <@&role_id> <@user_id>"
     }
 }
 ```
+
+**captcha_solver** - each service takes a **list** of API keys (tried in order; invalid or zero-balance keys are skipped automatically so the next key or service takes over):
+
+| Key | Type | Default | Purpose |
+|-----|------|---------|---------|
+| `captchasonic` | List | `[]` | API keys from [CaptchaSonic](https://captchasonic.com/?ref=ref_641d4049121aa24f) |
+| `nonecap` | List | `[]` | API keys from [NoneCap](https://nonecap.com/r?c=E4ADWKKX) |
+
+**discord_webhook**:
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|

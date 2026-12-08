@@ -77,6 +77,7 @@ class OWOClient(discord.Client):
         self._gamble_seen = collections.deque(maxlen=200)
         self._gem_lock = asyncio.Lock()
         self._quest_lock = asyncio.Lock()
+        self._captcha_lock = asyncio.Lock()
 
         self.block_battle = False
         self.no_gem = False
@@ -90,6 +91,7 @@ class OWOClient(discord.Client):
         self._on_ready_done = False
         self._current_captcha_id = None
         self._current_answer = ''
+        self._hcaptcha_task = None
 
         self.owo_actions = read_lines('assets/owo/actions.txt')
 
@@ -193,6 +195,10 @@ class OWOClient(discord.Client):
         self._connection.subscriptions._cancel()
 
     async def stop_runtime(self):
+        if self._hcaptcha_task and not self._hcaptcha_task.done():
+            self._hcaptcha_task.cancel()
+            await asyncio.gather(self._hcaptcha_task, return_exceptions=True)
+        self._hcaptcha_task = None
         if self.task_manager:
             await self.task_manager.stop()
         if not self.is_closed():

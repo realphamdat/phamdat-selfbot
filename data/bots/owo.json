@@ -3,6 +3,7 @@
         "prefix": "owo",
         "check_status": true,
         "solve_image_captcha": true,
+        "solve_hcaptcha": true,
 
         "channel": {
             "ids": [1, 2, 3],
