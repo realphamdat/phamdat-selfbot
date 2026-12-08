@@ -194,10 +194,13 @@ class Interaction:
                         if not sender.cookie_available and not helpers:
                             continue
                         partners = helpers or [c for c in self._clients if c is not sender and c.can_run()]
-                        if not partners:
+                        if partners:
+                            recipient_id = random.choice(partners).user.id
+                        elif sender.owo_bot:
+                            recipient_id = sender.owo_bot.id
+                        else:
                             continue
-                        partner = random.choice(partners)
-                        command = f'{sender.prefix}cookie {partner.user.id}'
+                        command = f'{sender.prefix}cookie {recipient_id}'
                         await sender.current_channel.send(command)
                         sender.logger.info(f'Sent {command}')
                         sender.cookie_cooldown = time.time() + Daily.reset_time(sender.reset_at)
