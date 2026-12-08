@@ -121,7 +121,7 @@ class Coordinator:
                         try:
                             await channel.send(text)
                             self._last_spam_user = sender.user.id
-                            sender.logger.info(f'Sent chat in #{channel}')
+                            sender.logger.debug(f'Sent chat in #{channel}')
                         except discord.HTTPException:
                             sender.logger.warning('Failed to send chat message')
                     cooldown = spam_config.get('cooldown') or {'min': 10, 'max': 20}
