@@ -9,14 +9,14 @@ class Spam:
             return
         say = random.choice(['owo', 'uwu'])
         await client.current_channel.send(say)
-        client.logger.debug(f'Sent {say}')
+        client.logger.info(f'Sent {say}')
 
     @staticmethod
     async def send_hunt(client):
         if not client.can_run() or not client.current_channel:
             return
         await client.current_channel.send(f'{client.prefix}h')
-        client.logger.debug(f'Sent {client.prefix}h')
+        client.logger.info(f'Sent {client.prefix}h')
 
     @staticmethod
     async def send_battle(client):
@@ -25,7 +25,7 @@ class Spam:
         if client.block_battle:
             return
         await client.current_channel.send(f'{client.prefix}b')
-        client.logger.debug(f'Sent {client.prefix}b')
+        client.logger.info(f'Sent {client.prefix}b')
 
     @staticmethod
     async def spam_cycle(client):
