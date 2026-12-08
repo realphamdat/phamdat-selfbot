@@ -132,6 +132,7 @@ def setup_logging():
 
     root.addHandler(console)
     root.addHandler(handler)
+    logging.captureWarnings(True)
 
     if not _streams_hooked:
         sys.stdout = TerminalStream(sys.__stdout__, 'INFO')
