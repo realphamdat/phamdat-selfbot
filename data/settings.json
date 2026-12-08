@@ -1,7 +1,8 @@
 {
     "captcha_solver": {
         "captchasonic": [],
-        "nonecap": []
+        "nonecap": [],
+        "yescaptcha": []
     },
     "discord_webhook": {
         "url": "https://discord.com/api/webhooks/...",

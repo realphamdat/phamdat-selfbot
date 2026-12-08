@@ -55,6 +55,7 @@ Third-party services supported for automatic captcha solving (`captcha_solver` i
 |---|---|
 | **CaptchaSonic** | [captchasonic.com/?ref=ref_641d4049121aa24f](https://captchasonic.com/?ref=ref_641d4049121aa24f) |
 | **NoneCap** | [nonecap.com/r?c=E4ADWKKX](https://nonecap.com/r?c=E4ADWKKX) |
+| **YesCaptcha** | [yescaptcha.com/i/VlR5tk](https://yescaptcha.com/i/VlR5tk/) |
 
 ---
 
@@ -368,7 +369,8 @@ Not keyed by token - one file for the whole tool. Optional.
 {
     "captcha_solver": {
         "captchasonic": ["KEY_1", "KEY_2"],
-        "nonecap": ["KEY_1"]
+        "nonecap": ["KEY_1"],
+        "yescaptcha": ["KEY_1"]
     },
     "discord_webhook": {
         "url": "https://discord.com/api/webhooks/...",
