@@ -483,11 +483,13 @@ class Coordinator:
             for card, static_tier in zip(cards, static_tiers):
                 if static_tier is not None or message.id in self._expired_drops:
                     continue
+                if not card.get('name') or card['name'] == f"Card {card['index'] + 1}":
+                    continue
                 time_left = deadline - time.monotonic()
                 if time_left <= DROP_MIN_LOOKUP_TIME_LEFT:
                     target_logger.warning(f'Near grab cutoff ({format_duration(time_left)} left), skipping remaining lookups')
                     break
-                wishes = await self._lookup_wishes(message.channel, card['name'], card.get('series'), deadline)
+                wishes = await self._lookup_wishes(message.channel.id, card['name'], card.get('series'), deadline, message.id)
                 card['wishes'] = wishes
 
         if message.id in self._expired_drops:
@@ -605,32 +607,85 @@ class Coordinator:
 
         return max(entries, key=score)
 
-    def _pick_lu_client(self):
-        ready = self._ready_clients()
+    def _pick_lu_client(self, excluded=None):
+        ready = [
+            client for client in self._ready_clients()
+            if not excluded or client.user.id not in excluded
+        ]
         if not ready:
             return None
-        return min(ready, key=lambda client: (client.lu_ready_at, 1 if client.user.id in self._claiming else 0))
+        now = time.time()
+        return min(
+            ready,
+            key=lambda client: (
+                max(0.0, client.lu_ready_at - now),
+                1 if client.user.id in self._claiming else 0,
+                client.lu_ready_at,
+            ),
+        )
 
-    async def _send_lu(self, channel, query, deadline):
-        for _ in range(http.DEFAULT_ATTEMPTS):
-            client = self._pick_lu_client()
+    async def _sleep_for_lu(self, client, wait, message_id):
+        if wait <= 0:
+            return True
+        if wait >= 1:
+            client.logger.debug(f'Waiting lookup cooldown ({format_duration(wait)})')
+        end = time.monotonic() + wait
+        while True:
+            if not client.can_run():
+                return False
+            if message_id is not None and message_id in self._expired_drops:
+                return False
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return True
+            await asyncio.sleep(min(0.5, remaining))
+
+    async def _send_lu(self, channel_id, query, deadline, message_id=None):
+        excluded = set()
+        failures = 0
+        max_steps = len(self.clients) + http.DEFAULT_ATTEMPTS
+
+        for _ in range(max_steps):
+            if message_id is not None and message_id in self._expired_drops:
+                return None
+
+            client = self._pick_lu_client(excluded)
             if client is None:
                 return None
+
+            channel = await client.resolve_channel(channel_id)
+            if channel is None:
+                excluded.add(client.user.id)
+                continue
 
             wait = client.lu_ready_at - time.time()
             if wait > 0:
                 if wait > (deadline - time.monotonic()) - 5:
                     return None
-                await asyncio.sleep(wait)
+                if not await self._sleep_for_lu(client, wait, message_id):
+                    if message_id is not None and message_id in self._expired_drops:
+                        return None
+                    continue
 
             async with self._command_lock:
                 if not client.can_run():
                     continue
+                if message_id is not None and message_id in self._expired_drops:
+                    return None
                 try:
                     sent = await channel.send(f'{client.prefix}lu {query}')
                 except discord.HTTPException as error:
+                    if error.status in (403, 404):
+                        excluded.add(client.user.id)
+                        client.logger.debug(f'Cannot send lookup in channel (HTTP {error.status})')
+                        continue
+                    client.lu_ready_at = time.time() + LU_COOLDOWN
+                    failures += 1
                     client.logger.warning(f'Failed to send lookup (HTTP {error.status})')
-                    return None
+                    if failures >= http.DEFAULT_ATTEMPTS:
+                        return None
+                    continue
+
                 client.lu_ready_at = time.time() + LU_COOLDOWN
                 client.logger.debug(f'Sent {client.prefix}lu {query}')
 
@@ -645,32 +700,41 @@ class Coordinator:
                 try:
                     response = await client.wait_for('message', check=check, timeout=COMMAND_TIMEOUT)
                 except asyncio.TimeoutError:
+                    failures += 1
                     client.logger.warning(f'Lookup timeout for {query!r}')
-                    return None
+                    if failures >= http.DEFAULT_ATTEMPTS:
+                        return None
+                    continue
 
             response_text = Coordinator._message_text(response)
             if 'cannot use' in response_text.lower():
                 seconds = Coordinator._parse_wait_seconds(response_text) or LU_COOLDOWN
                 client.lu_ready_at = time.time() + seconds + 1
                 client.logger.debug(f'Lookup cooldown ({format_duration(seconds + 1)})')
+                failures += 1
+                if failures >= http.DEFAULT_ATTEMPTS:
+                    return None
                 continue
+
+            client.lu_ready_at = time.time() + LU_COOLDOWN
             return response
+
         return None
 
-    async def _lookup_wishes(self, channel, card_name, series_hint, deadline):
+    async def _lookup_wishes(self, channel_id, card_name, series_hint, deadline, message_id=None):
         cache_key = (ocr.normalize_text(card_name), ocr.normalize_text(series_hint or ''))
         cached = self._lu_cache.get(cache_key)
         if cached and (time.time() - cached[1]) < LU_CACHE_TTL:
             logger.debug(f'Lookup cache hit: {card_name} (♡{cached[0]})')
             return cached[0]
 
-        response = await self._send_lu(channel, card_name, deadline)
+        response = await self._send_lu(channel_id, card_name, deadline, message_id)
         if response and 'could not be found' in Coordinator._message_text(response).lower():
             for variant in Coordinator._make_lu_variants(card_name):
-                if (deadline - time.monotonic()) <= DROP_MIN_LOOKUP_TIME_LEFT:
+                if (message_id is not None and message_id in self._expired_drops) or (deadline - time.monotonic()) <= DROP_MIN_LOOKUP_TIME_LEFT:
                     break
                 logger.debug(f'Retrying lookup with variant: {variant}')
-                response = await self._send_lu(channel, variant, deadline)
+                response = await self._send_lu(channel_id, variant, deadline, message_id)
                 if response and 'could not be found' not in Coordinator._message_text(response).lower():
                     break
             else:
