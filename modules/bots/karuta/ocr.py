@@ -1,12 +1,17 @@
-import asyncio
 import difflib
+import gc
 import io
 import re
 import threading
+import warnings
 
-import aiohttp
 import numpy as np
 from PIL import Image, ImageOps
+
+from modules.utils import http
+from modules.utils.logger import get_logger
+
+logger = get_logger('karuta.ocr')
 
 NAME_TOP = 0.12
 NAME_BOTTOM = 0.26
@@ -31,8 +36,47 @@ def _get_reader():
     with _lock:
         if _reader is None:
             import easyocr
-            _reader = easyocr.Reader(['en'], gpu=False, verbose=False)
+            import torch
+
+            use_gpu = bool(torch.cuda.is_available())
+            with warnings.catch_warnings():
+                warnings.filterwarnings('ignore', category=UserWarning, module=r'torch\..*')
+                if use_gpu:
+                    _reader = easyocr.Reader(['en'], gpu=True, cudnn_benchmark=True, verbose=False)
+                else:
+                    _reader = easyocr.Reader(['en'], gpu=False, quantize=True, verbose=False)
+            logger.debug(f"Loaded EasyOCR reader ({'GPU' if use_gpu else 'CPU'})")
         return _reader
+
+
+def preload_reader():
+    try:
+        _get_reader()
+    except Exception as error:
+        logger.warning(f'Failed to preload EasyOCR reader: {error}')
+
+
+def release_reader():
+    global _reader
+    with _lock:
+        if _reader is None:
+            return
+        for attribute in ('detector', 'recognizer'):
+            if hasattr(_reader, attribute):
+                try:
+                    delattr(_reader, attribute)
+                except Exception:
+                    pass
+        _reader = None
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+    logger.debug('Released EasyOCR reader')
 
 
 def normalize_text(text):
@@ -98,7 +142,13 @@ def _preprocess_box(image, left_fraction=0.18, right_fraction=0.18):
 
 
 def _read_text(reader, crop, min_confidence=0.18):
-    detections = reader.readtext(np.asarray(crop), detail=1)
+    import torch
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', category=UserWarning, module=r'torch\..*')
+        with torch.inference_mode():
+            detections = reader.readtext(np.asarray(crop), detail=1, batch_size=8)
+
     spans = []
     for box, text, confidence in detections:
         stripped = (text or '').strip()
@@ -160,88 +210,139 @@ def parse_drop_bytes(data, card_count=0):
             'name': name,
             'series': series,
             'print': print_number,
+            'wishes': None,
         })
 
     return cards
 
 
-async def fetch_and_parse(url, card_count=0):
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-        async with session.get(url) as response:
-            if response.status != 200:
-                return []
-            data = await response.read()
-    return await asyncio.to_thread(parse_drop_bytes, data, card_count)
+async def fetch_drop_bytes(url):
+    return await http.fetch_bytes(url, timeout=15, attempts=http.DEFAULT_ATTEMPTS)
 
 
-def _matches_any(card_normalized, targets, allow_reversed_pair=False):
-    if not card_normalized or not targets:
+def parse_card_rules(lines):
+    rules = []
+    seen = set()
+    for line in lines or ():
+        if '|' in line:
+            left, right = line.split('|', 1)
+            character = normalize_text(left) or None
+            series = normalize_text(right) or None
+        else:
+            character = None
+            series = normalize_text(line) or None
+        rule = (character, series)
+        if (character or series) and rule not in seen:
+            seen.add(rule)
+            rules.append(rule)
+    return rules
+
+
+def _matches_target(card_normalized, target, allow_reversed_pair=False):
+    if not card_normalized or not target:
         return False
+
     card_words = _canonical_words(card_normalized)
     canonical_card = ' '.join(card_words)
     padded = f' {canonical_card} '
     compact_card = ''.join(card_words)
 
-    for target in targets:
-        if not target:
-            continue
-        target_words = _canonical_words(target)
-        canonical_target = ' '.join(target_words)
-        if f' {canonical_target} ' in padded:
+    target_words = _canonical_words(target)
+    canonical_target = ' '.join(target_words)
+    if f' {canonical_target} ' in padded:
+        return True
+
+    variants = [canonical_target]
+    if allow_reversed_pair and len(target_words) == 2:
+        reversed_target = f'{target_words[1]} {target_words[0]}'
+        if f' {reversed_target} ' in padded:
+            return True
+        variants.append(reversed_target)
+
+    compact_target = ''.join(target_words)
+    if len(compact_target) >= 6:
+        if compact_target in compact_card:
+            return True
+        if allow_reversed_pair and len(target_words) == 2 and f'{target_words[1]}{target_words[0]}' in compact_card:
             return True
 
-        variants = [canonical_target]
-        if allow_reversed_pair and len(target_words) == 2:
-            reversed_target = f'{target_words[1]} {target_words[0]}'
-            if f' {reversed_target} ' in padded:
-                return True
-            variants.append(reversed_target)
+    if len(canonical_target) < 6:
+        return False
 
-        compact_target = ''.join(target_words)
-        if len(compact_target) >= 6:
-            if compact_target in compact_card:
-                return True
-            if allow_reversed_pair and len(target_words) == 2 and f'{target_words[1]}{target_words[0]}' in compact_card:
-                return True
-
-        if len(canonical_target) < 6:
+    window_size = len(target_words)
+    for length in (window_size, window_size + 1):
+        if length <= 0 or length > len(card_words):
             continue
-
-        window_size = len(target_words)
-        for length in (window_size, window_size + 1):
-            if length <= 0 or length > len(card_words):
-                continue
-            for start in range(len(card_words) - length + 1):
-                phrase = ' '.join(card_words[start:start + length])
-                if any(difflib.SequenceMatcher(None, phrase, variant).ratio() >= 0.86 for variant in variants):
-                    return True
+        for start in range(len(card_words) - length + 1):
+            phrase = ' '.join(card_words[start:start + length])
+            if any(difflib.SequenceMatcher(None, phrase, variant).ratio() >= 0.86 for variant in variants):
+                return True
     return False
 
 
-def select_cards(cards, filter_config, characters, series_list):
-    max_print = int(filter_config.get('print', 0) or 0)
-    use_character = bool(filter_config.get('character'))
-    use_series = bool(filter_config.get('series'))
+def match_card_rule(card, rules):
+    if not rules:
+        return None
+    card_name = normalize_text(card.get('name', ''))
+    card_series = normalize_text(card.get('series', ''))
 
-    normalized_characters = [normalize_text(entry) for entry in (characters or ()) if normalize_text(entry)]
-    normalized_series = [normalize_text(entry) for entry in (series_list or ()) if normalize_text(entry)]
+    for character, series in rules:
+        if character is None:
+            continue
+        if _matches_target(card_name, character, allow_reversed_pair=True):
+            if series is None or _matches_target(card_series, series):
+                return 0
+
+    for character, series in rules:
+        if character is not None or series is None:
+            continue
+        if _matches_target(card_series, series):
+            return 1
+
+    return None
+
+
+def evaluate_static(card, rules, filter_config):
+    rule_tier = match_card_rule(card, rules)
+    if rule_tier is not None:
+        return rule_tier
+    max_print = int((filter_config or {}).get('print', 0) or 0)
+    if max_print > 0 and int(card.get('print', 999999)) <= max_print:
+        return 2
+    return None
+
+
+def select_cards(cards, rules, filter_config):
+    config = filter_config or {}
+    max_print = int(config.get('print', 0) or 0)
+    min_wishlist = int(config.get('wishlist', 0) or 0)
 
     ranked = []
     for card in cards:
-        card_normalized = normalize_text(card.get('name', ''))
-        series_normalized = normalize_text(card.get('series', ''))
         print_number = int(card.get('print', 999999))
+        wishes = card.get('wishes')
+        rule_tier = match_card_rule(card, rules)
 
-        if use_character and _matches_any(card_normalized, normalized_characters, allow_reversed_pair=True):
+        if rule_tier == 0:
             tier = 0
-        elif use_series and _matches_any(series_normalized, normalized_series):
+            reason = 'card'
+        elif rule_tier == 1:
             tier = 1
+            reason = 'series'
         elif max_print > 0 and print_number <= max_print:
             tier = 2
+            reason = 'print'
+        elif min_wishlist > 0 and wishes is not None and int(wishes) >= min_wishlist:
+            tier = 3
+            reason = 'wishlist'
         else:
             continue
 
-        ranked.append((tier, print_number, card['index'], card))
+        card_copy = dict(card)
+        card_copy['reason'] = reason
+        primary = print_number if tier < 3 else -int(wishes)
+        secondary = -(int(wishes) if wishes is not None else 0) if tier < 3 else print_number
+        ranked.append((tier, primary, secondary, card['index'], card_copy))
 
-    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
-    return [item[3] for item in ranked]
+    ranked.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    return [item[4] for item in ranked]

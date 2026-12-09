@@ -1,6 +1,9 @@
 import threading
 
 from modules.extensions.topgg import main
+from modules.utils.logger import get_logger
+
+get_logger(main.logger.name)
 
 _thread = None
 _stop = None

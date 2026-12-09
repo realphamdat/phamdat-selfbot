@@ -1,13 +1,16 @@
-import io
 import asyncio
+import io
 import threading
 
-import aiohttp
 import numpy as np
 import onnxruntime
 from PIL import Image
 
+from modules.utils import http
+from modules.utils.logger import get_logger
+
 onnxruntime.set_default_logger_severity(3)
+logger = get_logger('onnx')
 
 
 class OnnxSolver:
@@ -22,7 +25,11 @@ class OnnxSolver:
     def predict(self, data, max_count=0):
         with self.lock:
             if self.session is None:
-                self.session = onnxruntime.InferenceSession(self.model_path, providers=['CPUExecutionProvider'])
+                available = onnxruntime.get_available_providers()
+                providers = ['CUDAExecutionProvider', 'CPUExecutionProvider'] if 'CUDAExecutionProvider' in available else ['CPUExecutionProvider']
+                self.session = onnxruntime.InferenceSession(self.model_path, providers=providers)
+                active_provider = self.session.get_providers()[0] if self.session.get_providers() else 'CPUExecutionProvider'
+                logger.debug(f'Loaded {self.model_path} ({active_provider})')
             image = Image.open(io.BytesIO(data)).convert('RGB')
             scale = min(self.size / image.width, self.size / image.height)
             resized = image.resize((int(image.width * scale), int(image.height * scale)), Image.BILINEAR)
@@ -34,10 +41,8 @@ class OnnxSolver:
         detections = [(float(conf), float(x1 + x2) / 2, self.classes[int(cls)]) for x1, _, x2, _, conf, cls in rows if conf >= self.conf]
         if max_count:
             detections = sorted(detections, reverse=True)[:max_count]
-        return ''.join(char for _, _, char in sorted(detections, key=lambda d: d[1]))
+        return ''.join(char for _, _, char in sorted(detections, key=lambda item: item[1]))
 
     async def solve(self, url, max_count=0):
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-            async with session.get(url) as resp:
-                data = await resp.read()
+        data = await http.fetch_bytes(url, timeout=15, attempts=http.DEFAULT_ATTEMPTS)
         return await asyncio.to_thread(self.predict, data, max_count)

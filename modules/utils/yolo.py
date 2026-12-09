@@ -1,12 +1,17 @@
 import asyncio
 import io
+import math
 import sys
 import threading
 import types
 
-import aiohttp
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
+
+from modules.utils import http
+from modules.utils.logger import get_logger
+
+logger = get_logger('yolo')
 
 _runtime_ready = False
 _runtime_lock = threading.Lock()
@@ -32,7 +37,7 @@ def _ensure_yolo_modules(torch, nn):
             weight_conv = conv.weight.clone().view(conv.out_channels, -1)
             weight_bn = torch.diag(bn.weight.div(torch.sqrt(bn.eps + bn.running_var)))
             fused.weight.copy_(torch.mm(weight_bn, weight_conv).view(fused.weight.shape))
-            bias_conv = torch.zeros(conv.weight.size(0)) if conv.bias is None else conv.bias
+            bias_conv = torch.zeros(conv.weight.size(0), device=conv.weight.device) if conv.bias is None else conv.bias
             bias_bn = bn.bias - bn.weight.mul(bn.running_mean).div(torch.sqrt(bn.running_var + bn.eps))
             fused.bias.copy_(torch.mm(weight_bn, bias_conv.reshape(-1, 1)).reshape(-1) + bias_bn)
             return fused
@@ -71,15 +76,17 @@ def _ensure_yolo_modules(torch, nn):
                     layer_out = self.m[index](features[index])
                     batch_size, _, height, width = layer_out.shape
                     layer_out = layer_out.view(batch_size, self.na, self.no, height, width).permute(0, 1, 3, 4, 2).contiguous()
+                    stride = self.stride[index].to(device=layer_out.device, dtype=layer_out.dtype)
+                    anchors = self.anchors[index].to(device=layer_out.device, dtype=layer_out.dtype)
                     grid_y, grid_x = torch.meshgrid(
                         torch.arange(height, device=layer_out.device),
                         torch.arange(width, device=layer_out.device),
                         indexing='ij',
                     )
                     grid = torch.stack((grid_x, grid_y), 2).expand((1, self.na, height, width, 2)).float()
-                    anchor_grid = (self.anchors[index].clone() * self.stride[index]).view((1, self.na, 1, 1, 2)).expand((1, self.na, height, width, 2)).float()
+                    anchor_grid = (anchors * stride).view((1, self.na, 1, 1, 2)).expand((1, self.na, height, width, 2)).float()
                     activated = layer_out.sigmoid()
-                    centers = (activated[..., 0:2] * 2 - 0.5 + grid) * self.stride[index]
+                    centers = (activated[..., 0:2] * 2 - 0.5 + grid) * stride
                     sizes = (activated[..., 2:4] * 2) ** 2 * anchor_grid
                     outputs.append(torch.cat((centers, sizes, activated[..., 4:]), -1).view(batch_size, -1, self.no))
                 return torch.cat(outputs, 1)
@@ -126,15 +133,19 @@ class YoloSolver:
         self.network = None
         self.names = None
         self.stride = 32
+        self.device = None
         self.lock = threading.Lock()
 
     def _load(self, torch, nn):
         _ensure_yolo_modules(torch, nn)
-        checkpoint = torch.load(self.model_path, map_location='cpu', weights_only=False)
-        network = (checkpoint.get('ema') or checkpoint['model']).float().eval().fuse()
+        device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
+        checkpoint = torch.load(self.model_path, map_location=device, weights_only=False)
+        network = (checkpoint.get('ema') or checkpoint['model']).float().eval().fuse().to(device)
         self.names = network.names
         self.stride = int(network.stride.max()) if hasattr(network, 'stride') else 32
+        self.device = device
         self.network = network
+        logger.debug(f'Loaded {self.model_path} ({device.type.upper()})')
 
     def predict(self, data, max_count=0):
         import cv2
@@ -146,12 +157,14 @@ class YoloSolver:
             if self.network is None:
                 self._load(torch, nn)
 
-            image = np.asarray(Image.open(io.BytesIO(data)).convert('RGB'))
+            image = np.asarray(ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB'))
             height, width = image.shape[:2]
             ratio = min(self.size / height, self.size / width)
             new_width, new_height = int(round(width * ratio)), int(round(height * ratio))
-            pad_width = ((self.size - new_width) % self.stride) / 2
-            pad_height = ((self.size - new_height) % self.stride) / 2
+            target_height = math.ceil((height * ratio) / self.stride) * self.stride
+            target_width = math.ceil((width * ratio) / self.stride) * self.stride
+            pad_width = (target_width - new_width) / 2
+            pad_height = (target_height - new_height) / 2
 
             if (width, height) != (new_width, new_height):
                 image = cv2.resize(image, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
@@ -159,9 +172,9 @@ class YoloSolver:
             top, bottom = int(round(pad_height - 0.1)), int(round(pad_height + 0.1))
             left, right = int(round(pad_width - 0.1)), int(round(pad_width + 0.1))
             padded = cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
-            tensor = torch.from_numpy(np.ascontiguousarray(padded.transpose((2, 0, 1)))).float().div(255.0).unsqueeze(0)
+            tensor = torch.from_numpy(np.ascontiguousarray(padded.transpose((2, 0, 1)))).to(self.device).float().div(255.0).unsqueeze(0)
 
-            with torch.no_grad():
+            with torch.inference_mode():
                 predictions = self.network(tensor)[0]
 
         predictions = predictions[predictions[:, 4] > self.conf]
@@ -189,9 +202,5 @@ class YoloSolver:
         return ''.join(str(self.names[int(class_ids[index])]) for index in order)
 
     async def solve(self, url, max_count=0):
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-            async with session.get(url) as response:
-                if response.status != 200:
-                    return ''
-                data = await response.read()
+        data = await http.fetch_bytes(url, timeout=15, attempts=http.DEFAULT_ATTEMPTS)
         return await asyncio.to_thread(self.predict, data, max_count)

@@ -1,16 +1,10 @@
 KARUTA_DEFAULT_CONFIG = {
     'prefix': 'k!',
     'vote': True,
+    'daily': True,
+    'grab': True,
 
-    'channel': {
-        'drop': 0,
-        'spam': [],
-    },
-
-    'spam': {
-        'enabled': True,
-        'cooldown': {'min': 10, 'max': 20},
-    },
+    'channel': 0,
 
     'drop': {
         'enabled': True,
@@ -18,8 +12,7 @@ KARUTA_DEFAULT_CONFIG = {
     },
 
     'filter': {
-        'print': 1000,
-        'character': True,
-        'series': True,
+        'print': 100,
+        'wishlist': 50,
     },
 }

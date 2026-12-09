@@ -1,0 +1,4 @@
+# Format: character | series  (specific character from series)
+#     or: series              (any character from series)
+# Kamado Tanjiro | Kimetsu No Yaiba
+# Kimetsu No Yaiba

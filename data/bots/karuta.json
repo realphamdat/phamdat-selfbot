@@ -1,16 +1,10 @@
 {
     "prefix": "k!",
     "vote": true,
+    "daily": true,
+    "grab": true,
 
-    "channel": {
-        "drop": 1,
-        "spam": [1, 2, 3]
-    },
-
-    "spam": {
-        "enabled": true,
-        "cooldown": {"min": 10, "max": 20}
-    },
+    "channel": 0,
 
     "drop": {
         "enabled": true,
@@ -18,8 +12,7 @@
     },
 
     "filter": {
-        "print": 1000,
-        "character": true,
-        "series": true
+        "print": 100,
+        "wishlist": 50
     }
 }

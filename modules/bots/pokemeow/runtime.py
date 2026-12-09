@@ -1,6 +1,8 @@
 import asyncio
 import threading
 
+import discord
+
 from modules.utils.data_store import read_json, deep_merge
 from modules.utils import cache
 from modules.utils.logger import get_logger
@@ -74,17 +76,18 @@ async def run_client(client, token_text, index=1):
         await client.start(token_text)
     except asyncio.CancelledError:
         pass
-    except Exception as exc:
-        logger.error(f'Account #{index} client error: {exc}')
+    except discord.LoginFailure:
+        logger.error(f'Account #{index} login failed: invalid token')
+    except Exception as error:
+        logger.error(f'Account #{index} client error: {error}')
     finally:
         if not client.is_closed():
             try:
                 await client.close()
             except Exception:
-                logger.exception('Failed to close client')
+                logger.exception(f'Account #{index} failed to close client')
         if client.user is None and client in clients:
             clients.remove(client)
-            logger.error(f'Account #{index} failed to log in, removed')
 
 
 def start_macro():

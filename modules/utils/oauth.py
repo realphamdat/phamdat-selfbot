@@ -1,6 +1,8 @@
-import aiohttp
 import asyncio
 
+import aiohttp
+
+from modules.utils import http
 from modules.utils.logger import get_logger
 
 logger = get_logger('oauth')
@@ -21,7 +23,7 @@ class DiscordOAuth:
     }
 
     @staticmethod
-    async def authorize(token, client_id, redirect_uri, scope, referer=None, permissions='0', retries=2):
+    async def authorize(token, client_id, redirect_uri, scope, referer=None, permissions='0', attempts=http.DEFAULT_ATTEMPTS):
         url = (
             'https://discord.com/api/v9/oauth2/authorize'
             f'?response_type=code&redirect_uri={redirect_uri}&scope={scope}&client_id={client_id}'
@@ -31,25 +33,34 @@ class DiscordOAuth:
         headers['Referer'] = referer or f'https://discord.com/oauth2/authorize?client_id={client_id}'
         timeout = aiohttp.ClientTimeout(total=30, connect=10)
 
-        for attempt in range(retries + 1):
+        for attempt in range(1, attempts + 1):
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     async with session.post(url, headers=headers, json={'permissions': permissions, 'authorize': True}) as response:
                         if response.status == 200:
+                            logger.debug('Authorize consent granted')
                             return (await response.json()).get('location')
+                        if response.status in http.RETRYABLE_STATUSES and attempt < attempts:
+                            delay = 2 ** (attempt - 1)
+                            logger.warning(f'Authorize failed (HTTP {response.status}), retry {attempt}/{attempts} in {delay}s')
+                            await asyncio.sleep(delay)
+                            continue
                         logger.error(f'Authorize failed (HTTP {response.status})')
                         return None
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                logger.warning(f'Authorize retry {attempt + 1}/{retries + 1}: {exc}')
-                if attempt == retries:
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                if attempt >= attempts:
+                    logger.error(f'Authorize failed after {attempts} attempts: {error}')
                     return None
-                await asyncio.sleep(2 ** attempt)
+                delay = 2 ** (attempt - 1)
+                logger.warning(f'Authorize error ({error}), retry {attempt}/{attempts} in {delay}s')
+                await asyncio.sleep(delay)
             except Exception:
-                logger.exception('Authorize error')
+                logger.exception('Unexpected authorize error')
                 return None
+        return None
 
     @staticmethod
-    async def submit_redirect(location, host, referer='https://discord.com/', retries=2):
+    async def submit_redirect(location, host, referer='https://discord.com/', attempts=http.DEFAULT_ATTEMPTS):
         headers = {
             'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
             'accept-language': 'en-US,en;q=0.5',
@@ -65,37 +76,58 @@ class DiscordOAuth:
         }
         timeout = aiohttp.ClientTimeout(total=30, connect=10)
 
-        for attempt in range(retries + 1):
+        for attempt in range(1, attempts + 1):
             session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(), timeout=timeout)
             try:
                 async with session.get(location, headers=headers, allow_redirects=False) as response:
                     if response.status in (302, 307):
+                        logger.debug(f'Redirect accepted ({host})')
                         return session
-                    logger.error(f'Redirect failed (HTTP {response.status})')
                     await session.close()
+                    if response.status in http.RETRYABLE_STATUSES and attempt < attempts:
+                        delay = 2 ** (attempt - 1)
+                        logger.warning(f'Redirect failed (HTTP {response.status}), retry {attempt}/{attempts} in {delay}s')
+                        await asyncio.sleep(delay)
+                        continue
+                    logger.error(f'Redirect failed (HTTP {response.status})')
                     return None
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                logger.warning(f'Redirect retry {attempt + 1}/{retries + 1}: {exc}')
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
                 await session.close()
-                if attempt == retries:
+                if attempt >= attempts:
+                    logger.error(f'Redirect failed after {attempts} attempts: {error}')
                     return None
-                await asyncio.sleep(2 ** attempt)
+                delay = 2 ** (attempt - 1)
+                logger.warning(f'Redirect error ({error}), retry {attempt}/{attempts} in {delay}s')
+                await asyncio.sleep(delay)
             except Exception:
-                logger.exception('Redirect error')
                 await session.close()
+                logger.exception('Unexpected redirect error')
                 return None
+        return None
 
     @staticmethod
-    async def post_json(session, url, payload, headers=None):
-        try:
-            async with session.post(url, headers=headers or {}, json=payload, timeout=aiohttp.ClientTimeout(total=30, connect=10)) as response:
-                if response.status == 200:
-                    return True
-                logger.error(f'POST failed (HTTP {response.status})')
+    async def post_json(session, url, payload, headers=None, attempts=http.DEFAULT_ATTEMPTS):
+        timeout = aiohttp.ClientTimeout(total=30, connect=10)
+        for attempt in range(1, attempts + 1):
+            try:
+                async with session.post(url, headers=headers or {}, json=payload, timeout=timeout) as response:
+                    if response.status == 200:
+                        return True
+                    if response.status in http.RETRYABLE_STATUSES and attempt < attempts:
+                        delay = 2 ** (attempt - 1)
+                        logger.warning(f'POST failed (HTTP {response.status}), retry {attempt}/{attempts} in {delay}s')
+                        await asyncio.sleep(delay)
+                        continue
+                    logger.error(f'POST failed (HTTP {response.status})')
+                    return False
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                if attempt >= attempts:
+                    logger.error(f'POST failed after {attempts} attempts: {error}')
+                    return False
+                delay = 2 ** (attempt - 1)
+                logger.warning(f'POST error ({error}), retry {attempt}/{attempts} in {delay}s')
+                await asyncio.sleep(delay)
+            except Exception:
+                logger.exception('Unexpected POST error')
                 return False
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            logger.warning(f'POST failed: {exc}')
-            return False
-        except Exception:
-            logger.exception('POST error')
-            return False
+        return False

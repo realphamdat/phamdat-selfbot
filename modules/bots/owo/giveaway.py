@@ -24,4 +24,4 @@ class Giveaway:
             if 'COMPONENT_VALIDATION_FAILED' in str(exc):
                 client.ga_joined.add(message.id)
             else:
-                client.logger.warning(f'Failed to join giveaway ({message.id})')
+                client.logger.warning(f'Failed to join giveaway {message.id} (HTTP {exc.status})')

@@ -10,6 +10,7 @@ import aiohttp
 import numpy as np
 from PIL import Image
 
+from modules.utils import http
 from modules.utils.logger import format_duration
 
 
@@ -53,20 +54,7 @@ class Huntbot:
 
     @staticmethod
     async def solve_password(captcha_url):
-        timeout = aiohttp.ClientTimeout(total=30, connect=10)
-        data = None
-        for attempt in range(3):
-            try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(captcha_url) as response:
-                        data = await response.read()
-                break
-            except (aiohttp.ClientError, asyncio.TimeoutError):
-                if attempt < 2:
-                    await asyncio.sleep(5 * (attempt + 1))
-                else:
-                    raise
-
+        data = await http.fetch_bytes(captcha_url, timeout=30, attempts=http.DEFAULT_ATTEMPTS)
         return await asyncio.to_thread(Huntbot._match_password, data)
 
     @staticmethod
@@ -104,7 +92,11 @@ class Huntbot:
                     client.logger.info(f'Huntbot password resets in {format_duration(wait)}')
 
             elif 'Here is your password!' in content and nickname in content and message.attachments:
-                answer = await Huntbot.solve_password(message.attachments[0].url)
+                try:
+                    answer = await Huntbot.solve_password(message.attachments[0].url)
+                except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                    client.logger.warning(f'Failed to download huntbot password image: {error}')
+                    return
                 if not answer:
                     client.logger.warning('Failed to solve huntbot password')
                     return

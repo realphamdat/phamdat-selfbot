@@ -77,7 +77,7 @@ class TaskManager:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
-        self.client.logger.debug('Stopped all background tasks')
+        self.client.logger.debug('Stopped background tasks')
 
     async def _loop_channel(self):
         try:

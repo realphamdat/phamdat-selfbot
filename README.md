@@ -117,7 +117,7 @@ Everything lives in the `data/` folder, split into `data/bots/` and `data/extens
 |--------|------|------|---------|
 | OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
 | PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
-| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, OCR filter, grab and chat loop |
+| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, OCR/wishlist filter, grab and daily |
 | Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
 | Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
 
@@ -149,7 +149,7 @@ Plain-text files take one entry per line, and `#` starts a comment.
 **Rules to know**
 
 - A key you leave out keeps its **default** value. A minimal account is just `"YOUR_TOKEN": {"channel": {"ids": [123456789]}}`.
-- Use a **list** to allow several IDs (`ids`, `spam`). Use a plain number for a single ID (`drop`).
+- Use a **list** to allow several IDs (`ids`). Use a plain number for a single channel ID (`channel`).
 - `data/settings.json` is **global** and is not keyed by token. `data/caches.json` is managed by the tool - do not edit it.
 
 </details>
@@ -260,7 +260,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
             "ids": [123456789],
             "cooldown": { "min": 300, "max": 600 }
         },
-        "captcha": { "solve": true, "attempt": 3 },
+        "captcha": { "solve": true, "attempt": 4 },
         "pokemon": { "Crystal Onix": "masterball" }
     }
 }
@@ -303,15 +303,14 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 <details>
 <summary><b>Karuta</b>  -  Bot  -  <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates a pool of accounts to keep server activity flowing, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR, filter desirable cards and distribute grabs across ready accounts without sniping strangers' personal drops.
+Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR (using CUDA when available), look up wishlist counts via `k!lu`, and route random server drops to accounts with a free grab.
 
 **Files inside `data/bots/karuta/`**
 
 | File | Format | Purpose |
 |------|--------|---------|
 | `token.txt` | 1 token per line | Accounts in the Karuta pool |
-| `character.txt` | 1 name per line | Desired character names (highest priority) |
-| `series.txt` | 1 series per line | Desired series names (second priority) |
+| `card.txt` | `character \| series` or `series` per line | Target cards (specific character in a series, or any card in a series) |
 
 **Config (`data/bots/karuta.json`)**
 
@@ -319,17 +318,15 @@ Coordinates a pool of accounts to keep server activity flowing, trigger schedule
 |-----|------|---------|---------|
 | `prefix` | String | `"k!"` | Prefix for Karuta commands |
 | `vote` | Boolean | `true` | Vote Karuta on top.gg for each account |
-| `channel.drop` | Number | `0` | Channel ID where accounts send `k!d` and watch drops |
-| `channel.spam` | List | `[]` | Channel IDs where accounts send lines from `assets/messages.txt` |
-| `spam.enabled` | Boolean | `true` | Turn chat activity messages on or off |
-| `spam.cooldown` | Object | `{"min": 10, "max": 20}` | Delay between chat messages (seconds) |
+| `daily` | Boolean | `true` | Claim `k!daily` and answer the quiz prompt |
+| `grab` | Boolean | `true` | Enable card grabbing and preloaded OCR |
+| `channel` | Number | `0` | Channel ID where accounts run Karuta commands and watch drops |
 | `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
 | `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
-| `filter.print` | Number | `1000` | Grab cards with print `<=` this number (`0` disables print filter) |
-| `filter.character` | Boolean | `true` | Match cards against `character.txt` |
-| `filter.series` | Boolean | `true` | Match cards against `series.txt` |
+| `filter.print` | Number | `100` | Auto-grab cards with print `<=` this number without `k!lu` (`0` disables) |
+| `filter.wishlist` | Number | `50` | Minimum wishlist count (`k!lu`) to grab cards outside `card.txt` and `filter.print` (`0` disables) |
 
-Matching cards are ranked by `character.txt` first, `series.txt` second and `filter.print` third, breaking ties by lowest print number. On an account's own drop, the dropper gets first pick if its 10-minute grab cooldown is ready, and any remaining matching cards are assigned to other ready accounts. If no card matches the filter, the drop is skipped.
+Cards are ranked by `character | series` in `card.txt` first, `series` in `card.txt` second, `filter.print` third (lowest print first), and `filter.wishlist` fourth (highest wishlist first). Each account grabs only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
 
 </details>
 <details>

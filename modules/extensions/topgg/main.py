@@ -1,12 +1,15 @@
 import logging
+import random
 import threading
 import time
 
 from modules.utils import topgg
+from modules.utils.logger import format_duration
 
 logger = logging.getLogger('top.gg')
 
-POLL_INTERVAL = 3600
+RETRY_MIN = 600
+RETRY_MAX = 1200
 
 
 def read_accounts():
@@ -29,8 +32,9 @@ def vote_account(token, bot_id, index, total):
     if topgg.vote(bot_id, token):
         logger.info(f'Voted for bot {bot_id} ({index}/{total}, next in 12h)')
         return 12 * 3600
-    logger.warning(f'Vote failed for bot {bot_id} ({index}/{total}), retry in 1h')
-    return 0
+    wait = random.randint(RETRY_MIN, RETRY_MAX)
+    logger.warning(f'Vote failed for bot {bot_id} ({index}/{total}), retry in {format_duration(wait)}')
+    return wait
 
 
 def main(stop_event=None):
@@ -52,8 +56,8 @@ def main(stop_event=None):
             if time.time() < next_at:
                 continue
             logger.debug(f'Voting ({index}/{len(accounts)}) for bot {bot_id}')
-            retry = vote_account(token, bot_id, index, len(accounts))
-            entry[2] = time.time() + (retry or POLL_INTERVAL)
+            delay = vote_account(token, bot_id, index, len(accounts))
+            entry[2] = time.time() + delay
         next_due = min(max(1.0, entry[2] - time.time()) for entry in schedule)
         if stop_event.wait(next_due):
             break

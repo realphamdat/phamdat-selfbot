@@ -24,6 +24,10 @@ class KarutaClient(discord.Client):
 
         self.grab_ready_at = 0.0
         self.drop_ready_at = 0.0
+        self.daily_ready_at = 0.0
+        self.lu_ready_at = 0.0
+        self.reminders_synced = False
+        self._sync_lock = asyncio.Lock()
 
         self.logger = None
         self._tasks = []
@@ -44,6 +48,14 @@ class KarutaClient(discord.Client):
         except Exception:
             return None
 
+    async def ensure_reminders(self):
+        if self.reminders_synced:
+            return
+        async with self._sync_lock:
+            if not self.reminders_synced and self.can_run():
+                await self.coordinator.sync_reminders(self)
+                self.reminders_synced = True
+
     async def on_ready(self):
         if not self.logger:
             self.logger = get_logger(f'karuta.{self.user.name}')
@@ -54,10 +66,11 @@ class KarutaClient(discord.Client):
 
         self._on_ready_done = True
         self.logger.info('Ready')
-        await self.coordinator.on_client_ready(self)
 
         if self.config.get('vote'):
             self._tasks.append(asyncio.create_task(self._loop_vote(), name=f'karuta_vote_{self.user.id}'))
+        if self.config.get('daily'):
+            self._tasks.append(asyncio.create_task(self._loop_daily(), name=f'karuta_daily_{self.user.id}'))
         if self.config.get('drop', {}).get('enabled'):
             self._tasks.append(asyncio.create_task(self._loop_drop(), name=f'karuta_drop_{self.user.id}'))
 
@@ -82,12 +95,27 @@ class KarutaClient(discord.Client):
         except asyncio.CancelledError:
             pass
 
+    async def _loop_daily(self):
+        await asyncio.sleep(random.uniform(3, 12))
+        try:
+            while True:
+                if self.can_run():
+                    try:
+                        await self.ensure_reminders()
+                        await self.coordinator.try_daily(self)
+                    except Exception:
+                        self.logger.exception('Daily error')
+                await asyncio.sleep(random.uniform(30, 60))
+        except asyncio.CancelledError:
+            pass
+
     async def _loop_drop(self):
         await asyncio.sleep(random.uniform(5, 25))
         try:
             while True:
                 if self.can_run():
                     try:
+                        await self.ensure_reminders()
                         await self.coordinator.try_drop(self)
                     except Exception:
                         self.logger.exception('Drop error')

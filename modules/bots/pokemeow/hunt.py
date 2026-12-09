@@ -61,7 +61,7 @@ class Hunt:
                 client.logger.warning(f'Daily catch limit reached (reset in {format_duration(wait)})')
                 return
 
-            if any(keyword in content_lower for keyword in ('please wait', 'type slower', 'must wait', 'already spawned', 'spawned first')):
+            if 'please wait' in content_lower or 'type slower' in content_lower or 'must wait' in content_lower or 'already spawned' in content_lower or 'spawned first' in content_lower:
                 wait_match = re.search(r'(\d+(?:\.\d+)?)\s*s', content_lower)
                 if wait_match:
                     wait_seconds = float(wait_match.group(1)) + 1.0
@@ -70,6 +70,7 @@ class Hunt:
                 else:
                     wait_seconds = 5.0
                 client.cooldown_hunt = time.time() + wait_seconds
+                client.logger.debug(f'Hunt throttled, waiting {format_duration(wait_seconds)}')
                 return
 
             if 'found a wild' not in combined_lower or not message.embeds:
@@ -113,7 +114,8 @@ class Hunt:
             except asyncio.TimeoutError:
                 try:
                     after = await channel.fetch_message(message.id)
-                except discord.HTTPException:
+                except discord.HTTPException as error:
+                    client.logger.warning(f'Failed to fetch hunt result (HTTP {error.status})')
                     return
 
             client.cooldown_hunt = Hunt._next_cooldown(client)

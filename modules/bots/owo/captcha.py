@@ -6,14 +6,14 @@ import aiohttp
 import discord
 from PIL import Image
 
-from modules.utils import cache, solver, ws
+from modules.utils import cache, http, solver, ws
 from modules.utils.component import Component
 from modules.utils.onnx import OnnxSolver
 from modules.bots.owo.oauth import CaptchaSolver
 
 HCAPTCHA_PAGE_URL = 'https://owobot.com/captcha'
 HCAPTCHA_SITEKEY = 'a6a1d5ce-612d-472d-8e37-7601408fbc09'
-MAX_HCAPTCHA_ATTEMPTS = 3
+MAX_HCAPTCHA_ATTEMPTS = http.DEFAULT_ATTEMPTS
 
 _solver = OnnxSolver('assets/models/owo_captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3)
 
@@ -33,10 +33,8 @@ class Captcha:
         if attachment.height is not None:
             return attachment.height
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-                async with session.get(attachment.url) as response:
-                    data = await response.read()
-                    return Image.open(io.BytesIO(data)).height
+            data = await http.fetch_bytes(attachment.url, timeout=15, attempts=http.DEFAULT_ATTEMPTS)
+            return Image.open(io.BytesIO(data)).height
         except Exception:
             return 0
 
@@ -64,7 +62,7 @@ class Captcha:
                 ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'wrong'})
                 client._current_captcha_id = None
                 client._current_answer = ''
-                client.logger.warning('Wrong captcha answer recorded')
+                client.logger.warning('Wrong captcha answer')
                 return
 
         if client.captcha_pending:
@@ -103,7 +101,9 @@ class Captcha:
         length = str(count) if count else '?'
 
         await cache.notify(
-            client, 'image', message.jump_url,
+            client,
+            'image',
+            message.jump_url,
             {'render_type': 'image_input', 'image_url': image_url, 'length': length},
             expires_in=600,
         )
@@ -111,19 +111,33 @@ class Captcha:
         if client.config.get('solve_image_captcha') and image_url:
             try:
                 answer = await _solver.solve(image_url, count)
-                if answer and (not count or len(answer) == count) and client.captcha_pending:
-                    client._current_captcha_id = f'{client.bot_name}_{client.user.id}'
-                    client._current_answer = answer
-                    await Captcha._send_dm(client, answer)
-                    client.logger.info(f'Auto-solved image captcha: {answer}')
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                client.logger.warning(f'Failed to download image captcha: {error}')
+                return
             except Exception:
                 client.logger.exception('Failed to auto-solve image captcha')
+                return
+
+            if not answer or (count and len(answer) != count):
+                client.logger.warning('Image captcha auto-solver returned invalid length, waiting for web solve')
+                return
+
+            if client.captcha_pending:
+                client._current_captcha_id = f'{client.bot_name}_{client.user.id}'
+                client._current_answer = answer
+                try:
+                    await Captcha._send_dm(client, answer)
+                    client.logger.info(f'Auto-solved image captcha: {answer}')
+                except discord.HTTPException as error:
+                    client.logger.warning(f'Failed to submit image captcha answer (HTTP {error.status})')
 
     @staticmethod
     async def handle_hcaptcha(client, message):
         client.logger.warning('hCaptcha detected')
         await cache.notify(
-            client, 'hcaptcha', message.jump_url,
+            client,
+            'hcaptcha',
+            message.jump_url,
             {'render_type': 'widget', 'widget_provider': 'hcaptcha', 'sitekey': HCAPTCHA_SITEKEY},
             expires_in=600,
         )
@@ -196,14 +210,14 @@ class Captcha:
         verifier = CaptchaSolver(client.token, client.owo_bot.id)
         oauth_session = await verifier.get_oauth()
         if not oauth_session:
-            client.logger.error('Failed to establish OwO OAuth session for hCaptcha')
+            client.logger.error('Failed to establish OAuth session for hCaptcha')
             if reset_on_fail and client.captcha_pending:
                 cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
                 ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
             return False
 
         try:
-            success = await verifier.verify_captcha(oauth_session, token, retries=1)
+            success = await verifier.verify_captcha(oauth_session, token, attempts=http.DEFAULT_ATTEMPTS)
         except Exception:
             client.logger.exception('hCaptcha verification error')
             success = False
@@ -214,7 +228,7 @@ class Captcha:
             await Captcha.mark_solved(client, solved_message)
             return True
 
-        client.logger.warning('hCaptcha token rejected by owobot.com')
+        client.logger.warning('hCaptcha token rejected')
         if reset_on_fail and client.captcha_pending:
             await verifier.reset_hcaptcha()
             cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
@@ -238,7 +252,7 @@ class Captcha:
             return
 
         client.captcha_pending = True
-        client.logger.warning('Has pending captcha')
+        client.logger.warning('Pending captcha found on startup')
 
         for captcha in account_pending:
             if captcha.get('status') == 'solved' and captcha.get('answer'):
@@ -251,23 +265,27 @@ class Captcha:
         captcha_type = captcha.get('type', 'unknown')
 
         if captcha_type == 'image' and answer:
+            wrong = cache.get_wrong_answers(client.bot_name, client.user.id)
+            if answer in wrong:
+                client.logger.warning('Duplicate wrong captcha answer ignored')
+                return False
+
+            if not client.owo_bot:
+                client.logger.error('DM unavailable for captcha answer')
+                return False
+
+            client._current_captcha_id = captcha.get('id')
+            client._current_answer = answer
             try:
-                wrong = cache.get_wrong_answers(client.bot_name, client.user.id)
-                if answer in wrong:
-                    client.logger.warning('Duplicate wrong captcha answer ignored')
-                    return False
-
-                client._current_captcha_id = captcha.get('id')
-                client._current_answer = answer
-
-                if client.owo_bot:
-                    await Captcha._send_dm(client, answer)
-                    client.logger.debug('Submitted image captcha answer')
-                    return True
-                client.logger.error('OwO DM unavailable for captcha answer')
+                await Captcha._send_dm(client, answer)
+                client.logger.debug(f'Submitted web image captcha answer: {answer}')
+                return True
+            except discord.HTTPException as error:
+                client.logger.warning(f'Failed to send web captcha answer (HTTP {error.status})')
+                return False
             except Exception:
-                client.logger.exception('Failed to send image captcha answer')
-            return False
+                client.logger.exception('Unexpected web captcha submission error')
+                return False
 
         if captcha_type == 'hcaptcha' and answer:
             Captcha._cancel_hcaptcha_task(client)

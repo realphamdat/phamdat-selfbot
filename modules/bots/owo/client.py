@@ -114,8 +114,10 @@ class OWOClient(discord.Client):
 
         try:
             await self.owo_bot.create_dm()
+        except discord.HTTPException as error:
+            self.logger.warning(f'Failed to open DM (HTTP {error.status})')
         except Exception:
-            self.logger.exception('Failed to open OwO DM')
+            self.logger.exception('Unexpected error opening DM')
 
         await Captcha.process_pending(self)
         await Channel.init_channel(self)
@@ -126,7 +128,10 @@ class OWOClient(discord.Client):
 
         self._on_ready_done = True
         self.task_manager = TaskManager(self)
-        self.logger.info(f'Ready in #{self.current_channel} ({self.current_channel_id})')
+        if self.current_channel:
+            self.logger.info(f'Ready in #{self.current_channel} ({self.current_channel_id})')
+        else:
+            self.logger.warning('Ready without an active channel')
         await self.task_manager.start()
 
     async def on_message(self, message):

@@ -2,7 +2,10 @@ import asyncio
 import random
 import re
 
-from modules.utils import cache, ws
+import aiohttp
+import discord
+
+from modules.utils import cache, http, ws
 from modules.utils.logger import format_duration
 from modules.utils.yolo import YoloSolver
 
@@ -18,6 +21,11 @@ class Captcha:
                 parts.append(embed.title)
             if embed.description:
                 parts.append(embed.description)
+            for field in getattr(embed, 'fields', None) or ():
+                if field.name:
+                    parts.append(field.name)
+                if field.value:
+                    parts.append(field.value)
             if embed.footer and embed.footer.text:
                 parts.append(embed.footer.text)
         return '\n'.join(parts)
@@ -77,6 +85,8 @@ class Captcha:
         if client.captcha_pending:
             if 'you may continue playing' in lower or 'thank you, you may continue' in lower:
                 await Captcha.mark_solved(client)
+            elif 'incorrect' in lower or 'try again' in lower:
+                await Captcha._handle_wrong(client, message)
             return
 
         if 'a wild captcha appeared' not in lower and 'need help with your captcha' not in lower:
@@ -93,7 +103,9 @@ class Captcha:
         client.logger.warning('Image captcha detected')
 
         await cache.notify(
-            client, 'image', message.jump_url,
+            client,
+            'image',
+            message.jump_url,
             {'render_type': 'image_input', 'image_url': image_url, 'length': '?'},
             expires_in=90,
         )
@@ -120,34 +132,38 @@ class Captcha:
             return
 
         if 'incorrect' in lower or 'try again' in lower or 'attempt' in lower:
-            new_url = Captcha._image_url(message)
-            if new_url and new_url != client._last_captcha_url:
-                client._wrong_for_current_image.clear()
-            elif client._current_answer:
-                client._wrong_for_current_image.add(client._current_answer)
-            client._current_answer = ''
+            await Captcha._handle_wrong(client, message)
 
-            patch = {'status': 'pending', 'answer': None}
-            if new_url:
-                patch['data'] = {'render_type': 'image_input', 'image_url': new_url, 'length': '?'}
-            cache.update(client.bot_name, client.user.id, patch)
-            ws.emit('captcha_update', {
-                'id': f'{client.bot_name}_{client.user.id}',
-                'bot': client.bot_name,
-                'action': 'wrong',
-                'image_url': new_url,
-            })
-            client.logger.warning('Wrong captcha answer')
+    @staticmethod
+    async def _handle_wrong(client, message):
+        new_url = Captcha._image_url(message)
+        if new_url and new_url != client._last_captcha_url:
+            client._wrong_for_current_image.clear()
+        elif client._current_answer:
+            client._wrong_for_current_image.add(client._current_answer)
+        client._current_answer = ''
 
-            if new_url and new_url != client._last_captcha_url:
-                await Captcha._try_auto_solve(client, new_url)
+        patch = {'status': 'pending', 'answer': None}
+        if new_url:
+            patch['data'] = {'render_type': 'image_input', 'image_url': new_url, 'length': '?'}
+        cache.update(client.bot_name, client.user.id, patch)
+        ws.emit('captcha_update', {
+            'id': f'{client.bot_name}_{client.user.id}',
+            'bot': client.bot_name,
+            'action': 'wrong',
+            'image_url': new_url,
+        })
+        client.logger.warning('Wrong captcha answer')
+
+        if new_url and new_url != client._last_captcha_url:
+            await Captcha._try_auto_solve(client, new_url)
 
     @staticmethod
     async def _try_auto_solve(client, image_url):
         captcha_config = client.config.get('captcha') or {}
         if not captcha_config.get('solve'):
             return
-        max_attempts = int(captcha_config.get('attempt', 4))
+        max_attempts = int(captcha_config.get('attempt', http.DEFAULT_ATTEMPTS))
         if client._captcha_attempts >= max_attempts:
             client.logger.warning(f'Reached max auto-solve attempts ({max_attempts}), waiting for web solve')
             return
@@ -158,15 +174,18 @@ class Captcha:
             if image_url == client._last_captcha_url:
                 return
 
-            client._last_captcha_url = image_url
-            client._captcha_attempts += 1
-            attempt_number = client._captcha_attempts
-
             try:
                 answer = await _solver.solve(image_url, max_count=6)
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                client.logger.warning(f'Failed to download captcha image: {error}')
+                return
             except Exception:
                 client.logger.exception('Captcha solver error')
                 return
+
+            client._last_captcha_url = image_url
+            client._captcha_attempts += 1
+            attempt_number = client._captcha_attempts
 
             if not answer:
                 client.logger.warning(f'Auto-solver returned empty answer ({attempt_number}/{max_attempts})')
@@ -181,7 +200,12 @@ class Captcha:
                 return
 
             client._current_answer = answer
-            sent = await channel.send(answer)
+            try:
+                sent = await channel.send(answer)
+            except discord.HTTPException as error:
+                client.logger.warning(f'Failed to submit captcha answer (HTTP {error.status})')
+                return
+
             if hasattr(client, 'record_sent'):
                 client.record_sent(sent)
             client.logger.info(f'Auto-solved captcha ({attempt_number}/{max_attempts}): {answer}')
@@ -211,7 +235,7 @@ class Captcha:
             return False
         clean_answer = str(answer).strip()
         if clean_answer in client._wrong_for_current_image:
-            client.logger.warning('Duplicate wrong answer for current captcha image ignored')
+            client.logger.warning('Duplicate wrong answer for current captcha ignored')
             return False
 
         channel = client._captcha_channel or client.current_channel
@@ -224,10 +248,13 @@ class Captcha:
             sent = await channel.send(clean_answer)
             if hasattr(client, 'record_sent'):
                 client.record_sent(sent)
-            client.logger.debug('Submitted web captcha answer')
+            client.logger.debug(f'Submitted web captcha answer: {clean_answer}')
             return True
+        except discord.HTTPException as error:
+            client.logger.warning(f'Failed to send web captcha answer (HTTP {error.status})')
+            return False
         except Exception:
-            client.logger.exception('Failed to send web captcha answer')
+            client.logger.exception('Unexpected web captcha submission error')
             return False
 
     @staticmethod

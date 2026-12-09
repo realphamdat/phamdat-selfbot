@@ -36,9 +36,23 @@ TASK_FAMILIES = (
     ('ACTIVITY', lambda k: 'ACTIVITY' in k, ()),
 )
 CLIENT_ERRORS = {400, 403, 404, 409, 410}
-MAX_RETRIES = 3
-MAX_FAILURES = 5
+MAX_ATTEMPTS = 3
+MAX_FAILURES = 3
 MAX_TIME = 25 * 60
+
+
+def format_duration(seconds):
+    total = max(0, int(round(float(seconds))))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    parts = []
+    if hours:
+        parts.append(f'{hours}h')
+    if minutes:
+        parts.append(f'{minutes}m')
+    if secs or not parts:
+        parts.append(f'{secs}s')
+    return ' '.join(parts)
 
 UA_CLIENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
              '(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 '
@@ -278,7 +292,7 @@ class Traffic:
         return start - now
 
     def post(self, path, payload):
-        for attempt in range(MAX_RETRIES + 1):
+        for attempt in range(1, MAX_ATTEMPTS + 1):
             if self.stop_event.is_set():
                 raise QuestStopped()
             wait = self._slot()
@@ -287,10 +301,11 @@ class Traffic:
             try:
                 r = self.api.post(path, payload)
             except requests.RequestException as e:
-                if attempt >= MAX_RETRIES:
+                if attempt >= MAX_ATTEMPTS:
                     raise QuestHTTPError(0, {'message': str(e)})
-                self.log.warning(f'Retry {attempt + 1}/{MAX_RETRIES} for {path}: {e}')
-                if self.stop_event.wait(2 ** (attempt + 1) + random.uniform(0.2, 0.8)):
+                delay = 2 ** (attempt - 1) + random.uniform(0.2, 0.8)
+                self.log.warning(f'Request error on {path} ({e}), retry {attempt}/{MAX_ATTEMPTS} in {format_duration(delay)}')
+                if self.stop_event.wait(delay):
                     raise QuestStopped()
                 continue
             if self.stop_event.is_set():
@@ -304,12 +319,12 @@ class Traffic:
             if not isinstance(body, dict):
                 body = {}
             retryable = r.status_code in (408, 429) or r.status_code >= 500
-            if retryable and attempt < MAX_RETRIES:
-                delay = (body.get('retry_after') or 2 ** (attempt + 1)) + random.uniform(0.2, 0.8)
+            if retryable and attempt < MAX_ATTEMPTS:
+                delay = (body.get('retry_after') or 2 ** (attempt - 1)) + random.uniform(0.2, 0.8)
                 if body.get('global'):
                     with self._lock:
                         self._global_until = max(self._global_until, time.time() + delay)
-                self.log.warning(f'Rate limited ({r.status_code}) on {path}, retry in {delay:.1f}s')
+                self.log.warning(f'Rate limited (HTTP {r.status_code}) on {path}, retry {attempt}/{MAX_ATTEMPTS} in {format_duration(delay)}')
                 if self.stop_event.wait(delay):
                     raise QuestStopped()
                 continue
@@ -366,7 +381,7 @@ class QuestAutocompleter:
                 return data if isinstance(data, list) else []
             if r.status_code == 429:
                 retry_after = r.json().get('retry_after', 10)
-                self.log.warning(f'Rate limited, waiting {retry_after}s')
+                self.log.warning(f'Rate limited fetching quests, waiting {format_duration(retry_after)}')
                 if self.stop_event.wait(retry_after):
                     return []
                 continue
@@ -383,7 +398,7 @@ class QuestAutocompleter:
                 'metadata_sealed': None,
                 'traffic_metadata_sealed': quest.get('traffic_metadata_sealed'),
             })
-            self.log.info(f'Enrolled: {name}')
+            self.log.debug(f'Enrolled: {name}')
             return True
         except QuestStopped:
             return False
@@ -440,7 +455,7 @@ class QuestAutocompleter:
         name = get_quest_name(quest)
         qid, key, target = quest['id'], task['key'], task['target']
         cur = get_progress(quest, key)
-        self.log.info(f'Video quest: {name} ({cur:.0f}/{target}s)')
+        self.log.info(f'Video quest: {name} ({format_duration(cur)} / {format_duration(target)})')
         fails = 0
         start = time.time()
         while cur < target and not self.stop_event.is_set():
@@ -469,7 +484,7 @@ class QuestAutocompleter:
                 cur = min(target, server)
             if body.get('completed_at'):
                 return 'completed'
-            self.log.debug(f'[{name}] {cur:.0f}/{target}s')
+            self.log.debug(f'[{name}] {format_duration(cur)} / {format_duration(target)}')
             if time.time() - start > MAX_TIME:
                 self._fail(quest, 'timeout exceeded')
                 return 'failed'
@@ -487,7 +502,7 @@ class QuestAutocompleter:
         interval = (19.0, 22.0) if task['family'] in ('ACTIVITY', 'ACHIEVEMENT') else (60.0, 61.0)
         beat = {'stream_key': self.stream_key, 'application_id': str(task['app_id'] or ''), 'terminal': False}
         cur = get_progress(quest, key)
-        self.log.info(f'Running {name} ({key}, ~{max(0, target - cur) // 60:.0f}m left)')
+        self.log.info(f'Running {name} ({key}, ~{format_duration(max(0, target - cur))} left)')
         fails = 0
         stalled = 0
         start = time.time()
@@ -514,7 +529,7 @@ class QuestAutocompleter:
                 cur = value
                 if stalled >= MAX_FAILURES:
                     return self._heartbeat_abort(quest, task, 'Discord credited no progress')
-            self.log.debug(f'[{name}] {cur:.0f}/{target}s')
+            self.log.debug(f'[{name}] {format_duration(cur)} / {format_duration(target)}')
             if body.get('completed_at') or cur >= target:
                 try:
                     self.traffic.post(f'/quests/{qid}/heartbeat', {**beat, 'terminal': True})
@@ -652,7 +667,7 @@ class QuestAutocompleter:
                 self._skip(qid)
 
     def run(self):
-        self.log.debug(f'Auto-accept: {"ON" if AUTO_ACCEPT else "OFF"} | Claim: {"ON" if CLAIM_REWARDS else "OFF"} | Poll: {POLL_INTERVAL}s')
+        self.log.debug(f'Auto-accept: {"ON" if AUTO_ACCEPT else "OFF"} | Claim: {"ON" if CLAIM_REWARDS else "OFF"} | Poll: {format_duration(POLL_INTERVAL)}')
         video_pool = ThreadPoolExecutor(max_workers=VIDEO_WORKERS)
         game_pool = ThreadPoolExecutor(max_workers=GAME_WORKERS)
         cycle = 0

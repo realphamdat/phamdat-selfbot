@@ -144,7 +144,10 @@ class PokeMeowClient(discord.Client):
 
         self._on_ready_done = True
         self.task_manager = TaskManager(self)
-        self.logger.info(f'Ready in #{self.current_channel} ({self.current_channel_id})')
+        if self.current_channel:
+            self.logger.info(f'Ready in #{self.current_channel} ({self.current_channel_id})')
+        else:
+            self.logger.warning('Ready without an active channel')
         await self.task_manager.start()
 
     async def on_message(self, message):

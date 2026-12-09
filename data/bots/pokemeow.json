@@ -7,7 +7,7 @@
             "cooldown": {"min": 300, "max": 600}
         },
 
-        "captcha": {"solve": true, "attempt": 3},
+        "captcha": {"solve": true, "attempt": 4},
         "vote": true,
         "daily": true,
         "catchbot": true,

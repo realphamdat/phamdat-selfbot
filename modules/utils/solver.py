@@ -102,5 +102,5 @@ def _load_provider(provider):
     except ModuleNotFoundError:
         if provider not in _unknown_providers:
             _unknown_providers.add(provider)
-            logger.warning(f'Unsupported solver provider: {provider}')
+            logger.warning(f'Unsupported provider: {provider}')
         return None

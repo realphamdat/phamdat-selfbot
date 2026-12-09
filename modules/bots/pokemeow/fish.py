@@ -8,6 +8,7 @@ import discord
 
 from modules.utils.component import Component
 from modules.utils.data_store import read_json
+from modules.utils.logger import format_duration
 from modules.bots.pokemeow.shop import Shop, extract_pokemon_name, normalize_name, parse_rarity, select_ball_button
 
 _fishes = None
@@ -83,6 +84,7 @@ class Fish:
                 wait_match = re.search(r'(\d+(?:\.\d+)?)\s*s', lower)
                 wait_seconds = float(wait_match.group(1)) + 1.0 if wait_match else 5.0
                 client.cooldown_fish = time.time() + wait_seconds
+                client.logger.debug(f'Fish throttled, waiting {format_duration(wait_seconds)}')
                 return
             if 'not even a nibble' in lower or 'got away' in lower:
                 client.cooldown_fish = Fish._next_cooldown(client)
@@ -225,7 +227,8 @@ class Fish:
             except asyncio.TimeoutError:
                 try:
                     after = await channel.fetch_message(spawn_message.id)
-                except discord.HTTPException:
+                except discord.HTTPException as error:
+                    client.logger.warning(f'Failed to fetch fish result (HTTP {error.status})')
                     return
 
             client.cooldown_fish = Fish._next_cooldown(client)

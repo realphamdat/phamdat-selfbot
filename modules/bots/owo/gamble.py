@@ -398,24 +398,21 @@ class Gamble:
         delay_min = gamble['delay']['min']
         delay_max = gamble['delay']['max']
 
-        try:
-            if gamble['lottery']['mode']:
-                await Gamble.lottery(client)
-                await asyncio.sleep(random.uniform(delay_min, delay_max))
+        if gamble['lottery']['mode']:
+            await Gamble.lottery(client)
+            await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-            if gamble['slot']['mode'] or client.quest_flags.get('gamble'):
-                await Gamble.play_slot(client)
-                await asyncio.sleep(random.uniform(delay_min, delay_max))
+        if gamble['slot']['mode'] or client.quest_flags.get('gamble'):
+            await Gamble.play_slot(client)
+            await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-            if gamble['coinflip']['mode'] or client.quest_flags.get('gamble'):
-                await Gamble.play_coinflip(client)
-                await asyncio.sleep(random.uniform(delay_min, delay_max))
+        if gamble['coinflip']['mode'] or client.quest_flags.get('gamble'):
+            await Gamble.play_coinflip(client)
+            await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-            if gamble['blackjack']['mode'] or client.quest_flags.get('gamble'):
-                await Gamble.play_blackjack(client)
-                await asyncio.sleep(random.uniform(delay_min, delay_max))
+        if gamble['blackjack']['mode'] or client.quest_flags.get('gamble'):
+            await Gamble.play_blackjack(client)
+            await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-            if gamble['highlow']['mode'] or client.quest_flags.get('gamble'):
-                await Gamble.play_highlow(client)
-        except Exception:
-            client.logger.exception('Gamble error')
+        if gamble['highlow']['mode'] or client.quest_flags.get('gamble'):
+            await Gamble.play_highlow(client)

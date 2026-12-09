@@ -140,6 +140,7 @@ def api_captcha_solve():
         bot_manager.solve_captcha(captcha, answer)
 
     ws.emit('captcha_update', {'id': captcha['id'], 'bot': bot, 'action': 'processing'})
+    logger.debug(f"Submitted solve for captcha {captcha['id']}")
     return flask.jsonify({'ok': True, 'status': 'processing'})
 
 
@@ -157,6 +158,7 @@ def api_captcha_delete():
         bot_manager.delete_captcha(captcha)
 
     cache.resolve(bot, user_id, 'deleted')
+    logger.debug(f"Deleted captcha {captcha['id']}")
     return flask.jsonify({'ok': True, 'status': 'deleted', 'removed': True})
 
 

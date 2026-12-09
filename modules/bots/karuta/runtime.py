@@ -1,12 +1,15 @@
 import asyncio
 import threading
 
-from modules.utils import cache
-from modules.utils.data_store import deep_merge, read_json, read_lines
-from modules.utils.logger import get_logger
+import discord
+
+from modules.bots.karuta import ocr
 from modules.bots.karuta.client import KarutaClient
 from modules.bots.karuta.coordinator import Coordinator
 from modules.bots.karuta.default import KARUTA_DEFAULT_CONFIG
+from modules.utils import cache
+from modules.utils.data_store import deep_merge, read_json, read_lines
+from modules.utils.logger import get_logger
 
 logger = get_logger('karuta')
 
@@ -26,9 +29,8 @@ def _load_config_and_tokens():
 
 def _load_full_state():
     config, tokens = _load_config_and_tokens()
-    characters = read_lines('data/bots/karuta/character.txt')
-    series = read_lines('data/bots/karuta/series.txt')
-    return config, tokens, characters, series
+    cards = read_lines('data/bots/karuta/card.txt')
+    return config, tokens, cards
 
 
 def status():
@@ -59,13 +61,16 @@ def run_loop():
 
 async def start_accounts():
     global coordinator, _loaded_state
-    config, tokens, characters, series = _load_full_state()
-    _loaded_state = (config, tokens, characters, series)
+    config, tokens, cards = _load_full_state()
+    _loaded_state = (config, tokens, cards)
     coordinator = Coordinator(clients, config)
 
     if not tokens:
         logger.debug('No accounts configured')
         return
+
+    if config.get('grab'):
+        threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
 
     total = len(tokens)
     logger.info(f'Connecting {total} account(s)')
@@ -80,26 +85,30 @@ async def run_client(client, token_text, index=1):
         await client.start(token_text)
     except asyncio.CancelledError:
         pass
-    except Exception as exc:
-        logger.error(f'Account #{index} client error: {exc}')
+    except discord.LoginFailure:
+        logger.error(f'Account #{index} login failed: invalid token')
+    except Exception as error:
+        logger.error(f'Account #{index} client error: {error}')
     finally:
         if not client.is_closed():
             try:
                 await client.close()
             except Exception:
-                logger.exception('Failed to close client')
+                logger.exception(f'Account #{index} failed to close client')
         if client.user is None and client in clients:
             clients.remove(client)
-            logger.error(f'Account #{index} failed to log in, removed')
 
 
 def start_macro():
     if not loop or not loop.is_running():
         return False
+    config, _ = _load_config_and_tokens()
     if coordinator:
-        config, _ = _load_config_and_tokens()
         coordinator.reload_filters(config)
+    if clients and config.get('grab'):
+        threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
     for client in clients:
+        client.reminders_synced = False
         client.macro_enabled = True
     if clients:
         logger.debug(f'Macro enabled ({len(clients)} account(s))')
@@ -109,6 +118,7 @@ def start_macro():
 def stop_macro():
     for client in clients:
         client.macro_enabled = False
+    ocr.release_reader()
     if clients:
         logger.debug('Macro paused')
 
@@ -132,6 +142,7 @@ def shutdown():
     if thread and thread.is_alive():
         thread.join(timeout=10)
 
+    ocr.release_reader()
     clients.clear()
     coordinator = None
     loop = None
@@ -158,17 +169,19 @@ def reload():
 
 async def reload_accounts():
     global _loaded_state
-    config, tokens, characters, series = _load_full_state()
+    config, tokens, cards = _load_full_state()
     if (
         _loaded_state is not None
-        and _loaded_state[0] == config
         and _loaded_state[1] == tokens
         and len(clients) == len(tokens)
         and all(not client.is_closed() for client in clients)
     ):
+        if _loaded_state[0] == config and _loaded_state[2] == cards:
+            return
         if coordinator:
             coordinator.reload_filters(config)
-        _loaded_state = (config, tokens, characters, series)
+        _loaded_state = (config, tokens, cards)
+        logger.debug('Reloaded config and card list')
         return
 
     await stop_accounts()

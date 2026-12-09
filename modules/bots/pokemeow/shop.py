@@ -215,6 +215,7 @@ class Shop:
                     timeout=8,
                 )
             except asyncio.TimeoutError:
+                client.logger.warning(f'Shop buy timeout ({ball})')
                 continue
 
             body = Shop._response_text(response).lower()

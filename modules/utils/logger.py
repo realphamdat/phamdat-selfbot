@@ -139,7 +139,18 @@ def setup_logging():
         sys.stderr = TerminalStream(sys.__stderr__, 'ERROR')
         _streams_hooked = True
 
-    for noisy_name in ('werkzeug', 'engineio', 'socketio', 'discord'):
+    for noisy_name in (
+        'werkzeug',
+        'engineio',
+        'socketio',
+        'discord',
+        'easyocr',
+        'urllib3',
+        'PIL',
+        'asyncio',
+        'curl_cffi',
+        'DrissionPage',
+    ):
         noisy_logger = logging.getLogger(noisy_name)
         noisy_logger.setLevel(logging.CRITICAL + 1)
         noisy_logger.propagate = True
