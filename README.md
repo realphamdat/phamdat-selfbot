@@ -303,7 +303,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 <details>
 <summary><b>Karuta</b>  -  Bot  -  <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR (using CUDA when available), look up wishlist counts via `k!lu`, and route random server drops to accounts with a free grab.
+Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR (using CUDA when available), look up wishlist counts via `k!lu` (rotated across ready accounts), and route random server drops to accounts with a free grab.
 
 **Files inside `data/bots/karuta/`**
 
