@@ -50,7 +50,7 @@ class Catchbot:
             if 'captcha' in lower:
                 return
 
-            if any(key in lower for key in ('returned', 'ready to', 'cb run', 'catchbot run', 'not currently', 'idle')):
+            if any(key in lower for key in ('returned', 'ready to', 'not currently', 'idle')):
                 if not client.can_run():
                     return
                 await client.send_command(channel, f'{client.prefix}cb run')
