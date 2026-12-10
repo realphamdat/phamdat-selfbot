@@ -555,6 +555,10 @@ class Coordinator:
         return variants[:3]
 
     @staticmethod
+    def _make_lu_query(name, series_hint):
+        return f'{name.strip()} {series_hint.strip()}'.strip() if series_hint and series_hint.strip() else name.strip()
+
+    @staticmethod
     def _parse_wishes(message):
         if not message or not message.embeds:
             return None
@@ -728,13 +732,15 @@ class Coordinator:
             logger.debug(f'Lookup cache hit: {card_name} (♡{cached[0]})')
             return cached[0]
 
-        response = await self._send_lu(channel_id, card_name, deadline, message_id)
+        query = Coordinator._make_lu_query(card_name, series_hint or '')
+        response = await self._send_lu(channel_id, query, deadline, message_id)
         if response and 'could not be found' in Coordinator._message_text(response).lower():
             for variant in Coordinator._make_lu_variants(card_name):
                 if (message_id is not None and message_id in self._expired_drops) or (deadline - time.monotonic()) <= DROP_MIN_LOOKUP_TIME_LEFT:
                     break
-                logger.debug(f'Retrying lookup with variant: {variant}')
-                response = await self._send_lu(channel_id, variant, deadline, message_id)
+                variant_query = Coordinator._make_lu_query(variant, series_hint or '')
+                logger.debug(f'Retrying lookup with variant: {variant_query}')
+                response = await self._send_lu(channel_id, variant_query, deadline, message_id)
                 if response and 'could not be found' not in Coordinator._message_text(response).lower():
                     break
             else:
