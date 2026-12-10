@@ -555,10 +555,6 @@ class Coordinator:
         return variants[:3]
 
     @staticmethod
-    def _make_lu_query(name, series_hint):
-        return f'{name.strip()} {series_hint.strip()}'.strip() if series_hint and series_hint.strip() else name.strip()
-
-    @staticmethod
     def _parse_wishes(message):
         if not message or not message.embeds:
             return None
@@ -571,15 +567,6 @@ class Coordinator:
             if match:
                 return int(match.group(1).replace(',', ''))
         return None
-
-    @staticmethod
-    def _is_multi_result(message):
-        if not message:
-            return False
-        text = Coordinator._message_text(message)
-        if 'please select a character' in text.lower():
-            return True
-        return bool(re.search(r'`?\d+`?\.\s*`?♡[\d,]+`?', text))
 
     @staticmethod
     def _parse_multi_result(message, series_hint):
@@ -726,40 +713,38 @@ class Coordinator:
         return None
 
     async def _lookup_wishes(self, channel_id, card_name, series_hint, deadline, message_id=None):
+        query = f'{card_name} {series_hint}'.strip() if series_hint else card_name
         cache_key = (ocr.normalize_text(card_name), ocr.normalize_text(series_hint or ''))
         cached = self._lu_cache.get(cache_key)
         if cached and (time.time() - cached[1]) < LU_CACHE_TTL:
-            logger.debug(f'Lookup cache hit: {card_name} (♡{cached[0]})')
+            logger.debug(f'Lookup cache hit: {query} (♡{cached[0]})')
             return cached[0]
 
-        query = Coordinator._make_lu_query(card_name, series_hint or '')
         response = await self._send_lu(channel_id, query, deadline, message_id)
         if response and 'could not be found' in Coordinator._message_text(response).lower():
-            for variant in Coordinator._make_lu_variants(card_name):
+            fallbacks = ([card_name] if series_hint else []) + Coordinator._make_lu_variants(card_name)
+            for candidate in fallbacks[:3]:
                 if (message_id is not None and message_id in self._expired_drops) or (deadline - time.monotonic()) <= DROP_MIN_LOOKUP_TIME_LEFT:
                     break
-                variant_query = Coordinator._make_lu_query(variant, series_hint or '')
-                logger.debug(f'Retrying lookup with variant: {variant_query}')
-                response = await self._send_lu(channel_id, variant_query, deadline, message_id)
+                logger.debug(f'Retrying lookup with fallback: {candidate}')
+                response = await self._send_lu(channel_id, candidate, deadline, message_id)
                 if response and 'could not be found' not in Coordinator._message_text(response).lower():
                     break
             else:
-                logger.debug(f'Lookup not found: {card_name}')
+                logger.debug(f'Lookup not found: {query}')
                 return None
 
         if not response:
             return None
 
-        wishes = None
-        if Coordinator._is_multi_result(response):
-            matched = Coordinator._parse_multi_result(response, series_hint)
-            if matched:
-                wishes = matched['wishes']
-                logger.debug(f"Lookup multi-match: {matched['name']} [{matched['series']}] (♡{wishes})")
+        matched = Coordinator._parse_multi_result(response, series_hint)
+        if matched:
+            wishes = matched['wishes']
+            logger.debug(f"Lookup multi-match: {matched['name']} [{matched['series']}] (♡{wishes})")
         else:
             wishes = Coordinator._parse_wishes(response)
             if wishes is not None:
-                logger.debug(f'Lookup result: {card_name} (♡{wishes})')
+                logger.debug(f'Lookup result: {query} (♡{wishes})')
 
         if wishes is not None:
             if len(self._lu_cache) >= 1000:
