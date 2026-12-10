@@ -15,7 +15,7 @@ logger = get_logger('karuta.ocr')
 
 NAME_TOP = 0.12
 NAME_BOTTOM = 0.26
-SERIES_TOP = 0.76
+SERIES_TOP = 0.72
 SERIES_BOTTOM = 0.89
 PRINT_TOP = 0.87
 PRINT_BOTTOM = 0.94
@@ -193,7 +193,11 @@ def parse_drop_bytes(data, card_count=0):
         slice_width = card_image.width
 
         name_crop = _preprocess_box(card_image.crop((0, int(height * NAME_TOP), slice_width, int(height * NAME_BOTTOM))))
-        series_crop = _preprocess_box(card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))))
+        series_crop = _preprocess_box(
+            card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))),
+            left_fraction=0.10,
+            right_fraction=0.10,
+        )
         print_crop = _preprocess_box(card_image.crop((0, int(height * PRINT_TOP), slice_width, int(height * PRINT_BOTTOM))), 0.25, 0.05)
 
         with _lock:
