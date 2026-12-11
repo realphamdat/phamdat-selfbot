@@ -272,7 +272,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 |-----|------|---------|---------|
 | `prefix` | String | `";"` | Prefix for PokeMeow commands |
 | `channel` | Object | `{"ids": [], "cooldown": {"min": 300, "max": 600}}` | Working channels and rotation timer |
-| `captcha` | Object | `{"solve": true, "attempt": 3}` | Local auto-solver switch (`assets/models/pokemeow_captcha.pt`) and max attempts per captcha |
+| `captcha` | Object | `{"solve": true, "attempt": 4}` | Local auto-solver switch (`assets/models/pokemeow_captcha.pt`) and max attempts per captcha |
 | `vote` | Boolean | `true` | Vote PokeMeow on top.gg |
 | `daily` | Boolean | `true` | Claim `;daily` |
 | `catchbot` | Boolean | `true` | Claim and restart `;cb` |
