@@ -7,7 +7,7 @@ import time
 import aiohttp
 import discord
 
-from . import ocr
+from modules.bots.karuta import ocr
 from modules.utils import http
 from modules.utils.component import Component
 from modules.utils.data_store import read_lines
