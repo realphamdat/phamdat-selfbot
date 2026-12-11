@@ -112,10 +112,6 @@ def select_ball_button(message, desired_ball):
         if fallback in available:
             return fallback, available[fallback], True
 
-    for fallback in ('pokeball', 'greatball', 'ultraball', 'premierball'):
-        if fallback in available:
-            return fallback, available[fallback], True
-
     return None, None, True
 
 
@@ -156,8 +152,8 @@ class Shop:
             client.logger.critical('Out of balls and auto-buy disabled, macro stopped')
 
     @staticmethod
-    async def check_and_buy(client, message=None, extra_missing=None, out_of_balls=False):
-        if not client.can_run():
+    async def check_and_buy(client, message=None, extra_missing=None, out_of_balls=False, encounter_active=False):
+        if encounter_active or not client.can_run():
             return False
         channel = client.current_channel
         if not channel:

@@ -197,7 +197,7 @@ class Fish:
             if ball_button is None:
                 target_name = name or 'Pokemon'
                 client.logger.warning(f'No usable ball button for fish {target_name} ({rarity})')
-                await Shop.check_and_buy(client, spawn_message, extra_missing=extra_missing or ['pokeball'], out_of_balls=True)
+                await Shop.check_and_buy(client, spawn_message, extra_missing=extra_missing or ['pokeball'], out_of_balls=True, encounter_active=True)
                 client.cooldown_fish = Fish._next_cooldown(client)
                 return
 
