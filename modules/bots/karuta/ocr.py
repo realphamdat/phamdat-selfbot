@@ -1,10 +1,8 @@
-import concurrent.futures
 import difflib
 import gc
 import io
 import re
 import threading
-import warnings
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
@@ -18,8 +16,11 @@ NAME_TOP = 0.12
 NAME_BOTTOM = 0.26
 SERIES_TOP = 0.72
 SERIES_BOTTOM = 0.89
+SERIES_CROP_MARGIN = 0.03
 PRINT_TOP = 0.87
 PRINT_BOTTOM = 0.94
+TEXT_FIELDS = ('name', 'series', 'print')
+MIN_CONFIDENCE_BY_FIELD = {'name': 0.18, 'series': 0.18, 'print': 0.12}
 
 _HASH_DIGITS = str.maketrans({
     'O': '0', 'o': '0', 'I': '1', 'l': '1', '|': '1',
@@ -30,7 +31,7 @@ _ALPHA_HOMOGLYPHS = str.maketrans({'0': 'o', '1': 'i', 'v': 'u'})
 
 _reader = None
 _ready = False
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def is_ready():
@@ -42,27 +43,25 @@ def _warmup(reader):
     draw = ImageDraw.Draw(sample)
     draw.text((24, 24), 'Character Name', fill=(235, 230, 220))
     draw.text((24, 68), 'Anime Series #1234', fill=(235, 230, 220))
-    _read_text(reader, sample)
+    _predict(reader, [sample])
 
 
 def _get_reader():
     global _reader, _ready
     with _lock:
         if _reader is None:
-            import easyocr
-            import torch
+            import paddleocr
 
-            use_gpu = bool(torch.cuda.is_available())
-            with warnings.catch_warnings():
-                warnings.filterwarnings('ignore', category=UserWarning, module=r'torch\..*')
-                if use_gpu:
-                    reader = easyocr.Reader(['en'], gpu=True, cudnn_benchmark=False, verbose=False)
-                else:
-                    reader = easyocr.Reader(['en'], gpu=False, quantize=True, verbose=False)
+            reader = paddleocr.PaddleOCR(
+                lang='en',
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=False,
+            )
             _warmup(reader)
             _reader = reader
             _ready = True
-            logger.debug(f"Loaded and warmed up EasyOCR reader ({'GPU' if use_gpu else 'CPU'})")
+            logger.debug('Loaded and warmed up PaddleOCR reader')
         return _reader
 
 
@@ -70,31 +69,20 @@ def preload_reader():
     try:
         _get_reader()
     except Exception as error:
-        logger.warning(f'Failed to preload EasyOCR reader: {error}')
+        logger.warning(f'Failed to preload PaddleOCR reader: {error}')
 
 
 def release_reader():
     global _reader, _ready
     with _lock:
         _ready = False
-        if _reader is None:
-            return
-        for attribute in ('detector', 'recognizer'):
-            if hasattr(_reader, attribute):
-                try:
-                    delattr(_reader, attribute)
-                except Exception:
-                    pass
+        reader = _reader
         _reader = None
-    gc.collect()
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
-    logger.debug('Released EasyOCR reader')
+        if reader is None:
+            return
+        reader.close()
+        gc.collect()
+    logger.debug('Released PaddleOCR reader')
 
 
 def normalize_text(text):
@@ -159,21 +147,33 @@ def _preprocess_box(image, left_fraction=0.18, right_fraction=0.18):
     return ImageOps.expand(resized, border=12, fill=border_color)
 
 
-def _read_text(reader, crop, min_confidence=0.18):
-    import torch
+def _predict(reader, crops):
+    with _lock:
+        predictions = reader.predict(input=[np.asarray(crop) for crop in crops])
+    if len(predictions) != len(crops):
+        raise RuntimeError(f'PaddleOCR returned {len(predictions)} results for {len(crops)} crops')
+    return predictions
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings('ignore', category=UserWarning, module=r'torch\..*')
-        with torch.inference_mode():
-            detections = reader.readtext(np.asarray(crop), detail=1, batch_size=8)
 
+def _read_prediction(result, min_confidence):
+    result_data = result.json
+    if not isinstance(result_data, dict):
+        raise TypeError('PaddleOCR returned an invalid result')
+    result_data = result_data.get('res', result_data)
+    texts = result_data.get('rec_texts')
+    scores = result_data.get('rec_scores')
+    polygons = result_data.get('rec_polys', result_data.get('dt_polys'))
+    if texts is None or scores is None or polygons is None:
+        raise KeyError('PaddleOCR result is missing text, score, or box data')
+    if not len(texts) == len(scores) == len(polygons):
+        raise RuntimeError('PaddleOCR returned mismatched text, score, and box results')
     spans = []
-    for box, text, confidence in detections:
+    for polygon, text, confidence in zip(polygons, texts, scores):
         stripped = (text or '').strip()
         if not stripped or float(confidence) < min_confidence:
             continue
-        xs = [point[0] for point in box]
-        ys = [point[1] for point in box]
+        xs = [point[0] for point in polygon]
+        ys = [point[1] for point in polygon]
         spans.append((min(xs), (min(ys) + max(ys)) / 2.0, max(1.0, max(ys) - min(ys)), stripped))
     if not spans:
         return ''
@@ -187,6 +187,15 @@ def _read_text(reader, crop, min_confidence=0.18):
     return ' '.join(text for _, _, items in lines for _, text in sorted(items, key=lambda pair: pair[0])).strip()
 
 
+def _read_texts(reader, crops, minimum_confidences):
+    if len(crops) != len(minimum_confidences):
+        raise ValueError('Each OCR crop must have one confidence threshold')
+    return [
+        _read_prediction(prediction, minimum_confidence)
+        for prediction, minimum_confidence in zip(_predict(reader, crops), minimum_confidences)
+    ]
+
+
 def infer_card_count(width, height, hint=0):
     if hint and hint > 0:
         return hint
@@ -196,45 +205,54 @@ def infer_card_count(width, height, hint=0):
     return max(1, min(10, guessed))
 
 
-def _parse_card(reader, image, index, count, width, height):
-    left_x = round(index * width / count)
-    right_x = round((index + 1) * width / count)
-    card_image = image.crop((left_x, 0, right_x, height))
-    slice_width = card_image.width
-
-    name_crop = _preprocess_box(card_image.crop((0, int(height * NAME_TOP), slice_width, int(height * NAME_BOTTOM))))
-    series_crop = _preprocess_box(
-        card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))),
-        left_fraction=0.10,
-        right_fraction=0.10,
-    )
-    print_crop = _preprocess_box(card_image.crop((0, int(height * PRINT_TOP), slice_width, int(height * PRINT_BOTTOM))), 0.25, 0.05)
-
-    raw_name = _read_text(reader, name_crop)
-    raw_series = _read_text(reader, series_crop)
-    raw_print = _read_text(reader, print_crop, min_confidence=0.12)
-
-    return {
-        'index': index,
-        'name': clean_name(raw_name) or f'Card {index + 1}',
-        'series': clean_name(raw_series),
-        'print': clean_print(raw_print),
-        'wishes': None,
-    }
+def _prepare_drop_crops(image, count):
+    width, height = image.size
+    regions = []
+    for index in range(count):
+        left_x = round(index * width / count)
+        right_x = round((index + 1) * width / count)
+        card_image = image.crop((left_x, 0, right_x, height))
+        slice_width = card_image.width
+        regions.append({
+            'name': _preprocess_box(
+                card_image.crop((0, int(height * NAME_TOP), slice_width, int(height * NAME_BOTTOM))),
+            ),
+            'series': _preprocess_box(
+                card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))),
+                left_fraction=SERIES_CROP_MARGIN,
+                right_fraction=SERIES_CROP_MARGIN,
+            ),
+            'print': _preprocess_box(
+                card_image.crop((0, int(height * PRINT_TOP), slice_width, int(height * PRINT_BOTTOM))),
+                left_fraction=0.25,
+                right_fraction=0.05,
+            ),
+        })
+    return regions
 
 
 def parse_drop_bytes(data, card_count=0):
-    image = Image.open(io.BytesIO(data)).convert('RGB')
+    with Image.open(io.BytesIO(data)) as source_image:
+        image = source_image.convert('RGB')
     width, height = image.size
     count = infer_card_count(width, height, card_count)
-    reader = _get_reader()
+    regions = _prepare_drop_crops(image, count)
+    crops = [region[field] for region in regions for field in TEXT_FIELDS]
+    minimum_confidences = [MIN_CONFIDENCE_BY_FIELD[field] for _ in regions for field in TEXT_FIELDS]
+    with _lock:
+        raw_texts = _read_texts(_get_reader(), crops, minimum_confidences)
 
-    if count == 1:
-        return [_parse_card(reader, image, 0, 1, width, height)]
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=count, thread_name_prefix='karuta_ocr_card') as pool:
-        futures = [pool.submit(_parse_card, reader, image, index, count, width, height) for index in range(count)]
-        return [future.result() for future in futures]
+    cards = []
+    for index in range(count):
+        field_start = index * len(TEXT_FIELDS)
+        cards.append({
+            'index': index,
+            'name': clean_name(raw_texts[field_start]) or f'Card {index + 1}',
+            'series': clean_name(raw_texts[field_start + 1]),
+            'print': clean_print(raw_texts[field_start + 2]),
+            'wishes': None,
+        })
+    return cards
 
 
 async def fetch_drop_bytes(url):

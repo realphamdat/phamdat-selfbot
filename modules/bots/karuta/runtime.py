@@ -3,10 +3,10 @@ import threading
 
 import discord
 
-from modules.bots.karuta import ocr
-from modules.bots.karuta.client import KarutaClient
-from modules.bots.karuta.coordinator import Coordinator
-from modules.bots.karuta.default import KARUTA_DEFAULT_CONFIG
+from . import ocr
+from .client import KarutaClient
+from .coordinator import Coordinator
+from .default import KARUTA_DEFAULT_CONFIG
 from modules.utils import cache
 from modules.utils.data_store import deep_merge, read_json, read_lines
 from modules.utils.logger import get_logger
