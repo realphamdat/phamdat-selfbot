@@ -63,8 +63,8 @@ Third-party services supported for automatic captcha solving (`captcha_solver` i
 
 **Requirements**
 
-- **Python** – [python.org](https://www.python.org/downloads/).<br>
-  During installation, check **Add Python to PATH** so you can run `python` from any folder.
+- **Python 3.9–3.13** – [python.org](https://www.python.org/downloads/).<br>
+  Required for PaddleOCR-based Karuta OCR. During installation, check **Add Python to PATH**.
 
 - **Git** – [git-scm.com](https://git-scm.com/install/windows).<br>
   Required because one dependency is installed directly from GitHub.
@@ -303,7 +303,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 <details>
 <summary><b>Karuta</b> - Bot - <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR (using CUDA when available), look up wishlist counts via `k!lu` (rotated across ready accounts), and route random server drops to accounts with a free grab.
+Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with PaddleOCR, look up wishlist counts via `k!lu` (rotated across ready accounts), and route random server drops to accounts with a free grab.
 
 **Files inside `data/bots/karuta/`**
 
