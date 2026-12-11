@@ -63,16 +63,16 @@ Third-party services supported for automatic captcha solving (`captcha_solver` i
 
 **Requirements**
 
-- **Python** – [python.org](https://www.python.org/downloads/).  
+- **Python** – [python.org](https://www.python.org/downloads/).<br>
   During installation, check **Add Python to PATH** so you can run `python` from any folder.
 
-- **Git** – [git-scm.com](https://git-scm.com/install/windows).  
+- **Git** – [git-scm.com](https://git-scm.com/install/windows).<br>
   Required because one dependency is installed directly from GitHub.
 
-- **Chrome for Testing** – [googlechromelabs.github.io/chrome-for-testing](https://googlechromelabs.github.io/chrome-for-testing).  
+- **Chrome for Testing** – [googlechromelabs.github.io/chrome-for-testing](https://googlechromelabs.github.io/chrome-for-testing).<br>
   Download the build for your OS and extract its folder (e.g. `chrome-win64/`) into the project root next to `main.py` (required for top.gg voting). Reference image: [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)
 
-- **Captcha Models** – [owo_captcha.onnx](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx) · [pokemeow_captcha.pt](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt).  
+- **Captcha Models** – [owo_captcha.onnx](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx) · [pokemeow_captcha.pt](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt).<br>
   Download the models you need from [Releases](https://github.com/realphamdat/phamdat-selfbot/releases/tag/assets) and place them in `assets/models/`.
 
 **Get the code**
@@ -154,7 +154,7 @@ Plain-text files take one entry per line, and `#` starts a comment.
 
 </details>
 <details>
-<summary><b>OwO</b>  -  Bot  -  <code>data/bots/owo.json</code></summary>
+<summary><b>OwO</b> - Bot - <code>data/bots/owo.json</code></summary>
 
 The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling and captcha solving.
 
@@ -248,7 +248,7 @@ When **two or more** accounts are set up, friend quests (battle, cookie, pray, c
 
 </details>
 <details>
-<summary><b>PokeMeow</b>  -  Bot  -  <code>data/bots/pokemeow.json</code></summary>
+<summary><b>PokeMeow</b> - Bot - <code>data/bots/pokemeow.json</code></summary>
 
 Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name override, restocks empty balls from the shop, claims `;daily`, runs `;cb` and solves numeric captchas locally via `pokemeow_captcha.pt` with live web UI fallback.
 
@@ -301,7 +301,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 
 </details>
 <details>
-<summary><b>Karuta</b>  -  Bot  -  <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
+<summary><b>Karuta</b> - Bot - <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
 Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with EasyOCR (using CUDA when available), look up wishlist counts via `k!lu` (rotated across ready accounts), and route random server drops to accounts with a free grab.
 
@@ -330,7 +330,7 @@ Cards are ranked by `character | series` in `card.txt` first, `series` in `card.
 
 </details>
 <details>
-<summary><b>Quest</b>  -  Extension  -  <code>data/extensions/quest.txt</code></summary>
+<summary><b>Quest</b> - Extension - <code>data/extensions/quest.txt</code></summary>
 
 Completes Discord quests (watch a video, play on desktop, stream, play an activity). This is separate from the OwO `quest` key - it targets Discord's own quest system over HTTP without opening a gateway connection. `modules/extensions/quest/main.py` can also be run standalone.
 
@@ -344,7 +344,7 @@ There is nothing else to configure.
 
 </details>
 <details>
-<summary><b>Top.gg</b>  -  Extension  -  <code>data/extensions/topgg.txt</code></summary>
+<summary><b>Top.gg</b> - Extension - <code>data/extensions/topgg.txt</code></summary>
 
 Votes for any bot on top.gg. Unlike the per-bot `vote` option inside OwO, PokeMeow and Karuta, this file lets any token vote for any bot ID. Chrome for Testing is required.
 
@@ -358,7 +358,7 @@ After a successful vote, the account waits 12 hours before voting again.
 
 </details>
 <details>
-<summary><b>settings.json</b>  -  Global  -  <code>data/settings.json</code></summary>
+<summary><b>settings.json</b> - Global - <code>data/settings.json</code></summary>
 
 Not keyed by token - one file for the whole tool. Optional.
 
