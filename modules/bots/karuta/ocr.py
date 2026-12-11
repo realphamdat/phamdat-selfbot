@@ -1,13 +1,13 @@
+import concurrent.futures
 import difflib
 import gc
 import io
 import re
 import threading
-import time
 import warnings
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 from modules.utils import http
 from modules.utils.logger import get_logger
@@ -26,28 +26,27 @@ _HASH_DIGITS = str.maketrans({
     'S': '5', 's': '5', 'B': '8', 'Z': '2', 'z': '2',
 })
 _PLAIN_DIGITS = str.maketrans({'O': '0', 'o': '0', 'I': '1', 'l': '1', '|': '1'})
-_ALPHA_HOMOGLYPHS = str.maketrans({'0': 'o', '1': 'i'})
+_ALPHA_HOMOGLYPHS = str.maketrans({'0': 'o', '1': 'i', 'v': 'u'})
 
 _reader = None
+_ready = False
 _lock = threading.Lock()
-_completed_scans = 0
-_first_scan_at = None
-_COLD_SCAN_LIMIT = 2
+
+
+def is_ready():
+    return _ready
 
 
 def _warmup(reader):
-    import torch
-
-    image = np.full((64, 256, 3), 255, dtype=np.uint8)
-    with warnings.catch_warnings():
-        warnings.filterwarnings('ignore', category=UserWarning, module=r'torch\..*')
-        with torch.inference_mode():
-            for _ in range(2):
-                reader.readtext(image, detail=1, batch_size=8)
+    sample = Image.new('RGB', (480, 120), (30, 25, 22))
+    draw = ImageDraw.Draw(sample)
+    draw.text((24, 24), 'Character Name', fill=(235, 230, 220))
+    draw.text((24, 68), 'Anime Series #1234', fill=(235, 230, 220))
+    _read_text(reader, sample)
 
 
 def _get_reader():
-    global _reader, _completed_scans, _first_scan_at
+    global _reader, _ready
     with _lock:
         if _reader is None:
             import easyocr
@@ -57,29 +56,14 @@ def _get_reader():
             with warnings.catch_warnings():
                 warnings.filterwarnings('ignore', category=UserWarning, module=r'torch\..*')
                 if use_gpu:
-                    reader = easyocr.Reader(['en'], gpu=True, cudnn_benchmark=True, verbose=False)
+                    reader = easyocr.Reader(['en'], gpu=True, cudnn_benchmark=False, verbose=False)
                 else:
                     reader = easyocr.Reader(['en'], gpu=False, quantize=True, verbose=False)
             _warmup(reader)
             _reader = reader
-            _completed_scans = 0
-            _first_scan_at = None
-            logger.debug(f"Loaded EasyOCR reader ({'GPU' if use_gpu else 'CPU'})")
-            logger.debug('EasyOCR reader warmed up')
+            _ready = True
+            logger.debug(f"Loaded and warmed up EasyOCR reader ({'GPU' if use_gpu else 'CPU'})")
         return _reader
-
-
-def is_cold():
-    with _lock:
-        return _reader is None or _completed_scans < _COLD_SCAN_LIMIT
-
-
-def cold_scan_deadline(window_seconds):
-    global _first_scan_at
-    with _lock:
-        if _first_scan_at is None:
-            _first_scan_at = time.monotonic()
-        return _first_scan_at + window_seconds
 
 
 def preload_reader():
@@ -90,11 +74,10 @@ def preload_reader():
 
 
 def release_reader():
-    global _reader, _completed_scans, _first_scan_at
+    global _reader, _ready
     with _lock:
+        _ready = False
         if _reader is None:
-            _completed_scans = 0
-            _first_scan_at = None
             return
         for attribute in ('detector', 'recognizer'):
             if hasattr(_reader, attribute):
@@ -103,8 +86,6 @@ def release_reader():
                 except Exception:
                     pass
         _reader = None
-        _completed_scans = 0
-        _first_scan_at = None
     gc.collect()
     try:
         import torch
@@ -114,16 +95,6 @@ def release_reader():
     except Exception:
         pass
     logger.debug('Released EasyOCR reader')
-
-
-def _mark_scan(reader):
-    global _completed_scans, _first_scan_at
-    with _lock:
-        if reader is not _reader:
-            return
-        if _first_scan_at is None:
-            _first_scan_at = time.monotonic()
-        _completed_scans += 1
 
 
 def normalize_text(text):
@@ -225,56 +196,45 @@ def infer_card_count(width, height, hint=0):
     return max(1, min(10, guessed))
 
 
+def _parse_card(reader, image, index, count, width, height):
+    left_x = round(index * width / count)
+    right_x = round((index + 1) * width / count)
+    card_image = image.crop((left_x, 0, right_x, height))
+    slice_width = card_image.width
+
+    name_crop = _preprocess_box(card_image.crop((0, int(height * NAME_TOP), slice_width, int(height * NAME_BOTTOM))))
+    series_crop = _preprocess_box(
+        card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))),
+        left_fraction=0.10,
+        right_fraction=0.10,
+    )
+    print_crop = _preprocess_box(card_image.crop((0, int(height * PRINT_TOP), slice_width, int(height * PRINT_BOTTOM))), 0.25, 0.05)
+
+    raw_name = _read_text(reader, name_crop)
+    raw_series = _read_text(reader, series_crop)
+    raw_print = _read_text(reader, print_crop, min_confidence=0.12)
+
+    return {
+        'index': index,
+        'name': clean_name(raw_name) or f'Card {index + 1}',
+        'series': clean_name(raw_series),
+        'print': clean_print(raw_print),
+        'wishes': None,
+    }
+
+
 def parse_drop_bytes(data, card_count=0):
-    scan_started = time.monotonic()
     image = Image.open(io.BytesIO(data)).convert('RGB')
     width, height = image.size
     count = infer_card_count(width, height, card_count)
-
     reader = _get_reader()
-    scan_was_cold = is_cold()
-    cards = []
 
-    try:
-        for index in range(count):
-            left_x = round(index * width / count)
-            right_x = round((index + 1) * width / count)
-            card_image = image.crop((left_x, 0, right_x, height))
-            slice_width = card_image.width
+    if count == 1:
+        return [_parse_card(reader, image, 0, 1, width, height)]
 
-            name_crop = _preprocess_box(card_image.crop((0, int(height * NAME_TOP), slice_width, int(height * NAME_BOTTOM))))
-            series_crop = _preprocess_box(
-                card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))),
-                left_fraction=0.10,
-                right_fraction=0.10,
-            )
-            print_crop = _preprocess_box(card_image.crop((0, int(height * PRINT_TOP), slice_width, int(height * PRINT_BOTTOM))), 0.25, 0.05)
-
-            with _lock:
-                raw_name = _read_text(reader, name_crop)
-                raw_series = _read_text(reader, series_crop)
-                raw_print = _read_text(reader, print_crop, min_confidence=0.12)
-
-            name = clean_name(raw_name) or f'Card {index + 1}'
-            series = clean_name(raw_series)
-            print_number = clean_print(raw_print)
-
-            cards.append({
-                'index': index,
-                'name': name,
-                'series': series,
-                'print': print_number,
-                'wishes': None,
-            })
-
-        return cards
-    finally:
-        elapsed = time.monotonic() - scan_started
-        _mark_scan(reader)
-        if scan_was_cold:
-            logger.debug(f'Cold OCR parse finished in {elapsed:.1f}s')
-        if elapsed > 25:
-            logger.warning(f'Slow OCR parse: {elapsed:.1f}s')
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count, thread_name_prefix='karuta_ocr_card') as pool:
+        futures = [pool.submit(_parse_card, reader, image, index, count, width, height) for index in range(count)]
+        return [future.result() for future in futures]
 
 
 async def fetch_drop_bytes(url):

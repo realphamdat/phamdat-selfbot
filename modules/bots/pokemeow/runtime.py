@@ -147,7 +147,7 @@ def solve_captcha(captcha, answer=None):
     client = find_client(captcha)
     if not client:
         return None
-    return asyncio.run_coroutine_threadsafe(Captcha.handle_web_solve(client, captcha, answer), loop)
+    return asyncio.run_coroutine_threadsafe(Captcha.handle_web_solve(client, answer), loop)
 
 
 def delete_captcha(captcha):

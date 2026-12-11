@@ -21,7 +21,6 @@ DAILY_COOLDOWN = 86400
 LU_COOLDOWN = 11
 LU_CACHE_TTL = 7200
 DROP_GRAB_CUTOFF = 50
-OCR_SETTLE_GRACE = 120
 DROP_MIN_LOOKUP_TIME_LEFT = 15
 COMMAND_TIMEOUT = 10
 REMINDER_KEYS = ('Daily', 'Drop', 'Grab')
@@ -100,6 +99,7 @@ class Coordinator:
     def _can_drop(self, client):
         return (
             bool(self.config.get('drop', {}).get('enabled'))
+            and (not self.config.get('grab') or ocr.is_ready())
             and not self._pending_drop_messages
             and client is self._next_drop_client()
         )
@@ -332,7 +332,7 @@ class Coordinator:
             if message.id not in self._expired_drops:
                 self._expired_drops.append(message.id)
 
-    async def handle_karuta_message(self, receiver, message):
+    async def handle_karuta_message(self, message):
         content = message.content or ''
         lower = content.lower()
 
@@ -425,6 +425,14 @@ class Coordinator:
             parts.append(f"#{card['index'] + 1} {card['name']} [{card['series']}] (#{card['print']}{wish_part})")
         return ', '.join(parts)
 
+    def _available_grab_accounts(self, dropper):
+        if dropper is not None:
+            return [dropper] if self._is_grab_ready(dropper) else []
+        return sorted(
+            self._grab_ready_clients(),
+            key=lambda client: (-client.drop_ready_at, client.grab_ready_at),
+        )
+
     async def _process_drop_locked(self, message, dropper, card_count):
         drop_started = time.monotonic()
         deadline = drop_started + DROP_GRAB_CUTOFF
@@ -439,18 +447,9 @@ class Coordinator:
             target_logger.exception('Unexpected error downloading drop image')
             return
 
-        if ocr.is_cold():
-            deadline = max(deadline, ocr.cold_scan_deadline(DROP_GRAB_CUTOFF + OCR_SETTLE_GRACE))
-            target_logger.debug(
-                f'OCR runtime cold, extending parse window by {format_duration(OCR_SETTLE_GRACE)}'
-            )
-
         cards = []
         for attempt in range(1, http.DEFAULT_ATTEMPTS + 1):
-            if message.id in self._expired_drops:
-                return
-            if time.monotonic() >= deadline:
-                target_logger.warning('Drop OCR reached the grab cutoff before parsing')
+            if message.id in self._expired_drops or time.monotonic() >= deadline:
                 return
             try:
                 cards = await asyncio.to_thread(ocr.parse_drop_bytes, data, card_count)
@@ -465,24 +464,13 @@ class Coordinator:
             target_logger.warning(f'Drop OCR returned no cards, retry {attempt}/{http.DEFAULT_ATTEMPTS}')
             await asyncio.sleep(min(2.0, max(0.5, remaining - 1)))
 
-        if message.id in self._expired_drops:
-            return
-        if time.monotonic() >= deadline:
-            target_logger.warning('Drop OCR finished after the grab cutoff')
-            return
-        if not cards:
+        if not cards or message.id in self._expired_drops:
             return
 
         target_logger.debug(f'OCR parsed: {Coordinator._format_cards(cards)}')
 
         filter_config = self.config.get('filter') or {}
-        if dropper is not None:
-            available_accounts = [dropper] if self._is_grab_ready(dropper) else []
-        else:
-            available_accounts = sorted(
-                self._grab_ready_clients(),
-                key=lambda client: (-client.drop_ready_at, client.grab_ready_at),
-            )
+        available_accounts = self._available_grab_accounts(dropper)
         if not available_accounts:
             return
 
@@ -518,13 +506,7 @@ class Coordinator:
             target_logger.info(f'{label} skipped (below filter): {summary}')
             return
 
-        if dropper is not None:
-            available_accounts = [dropper] if self._is_grab_ready(dropper) else []
-        else:
-            available_accounts = sorted(
-                self._grab_ready_clients(),
-                key=lambda client: (-client.drop_ready_at, client.grab_ready_at),
-            )
+        available_accounts = self._available_grab_accounts(dropper)
         if not available_accounts:
             target_logger.warning(f'{label} matched, no grab-ready account left: {summary}')
             return

@@ -64,11 +64,6 @@ class TaskManager:
 
         self.client.logger.debug(f'Initialized {len(self._tasks)} background task(s)')
 
-    def create_background(self, coro, name=None):
-        task = asyncio.create_task(coro, name=name)
-        self._tasks.append(task)
-        return task
-
     async def stop(self):
         self._running = False
         for task in self._tasks:

@@ -52,7 +52,8 @@ class Quest:
         ):
             return
 
-        client.logger.info(f'Quest completed: {", ".join(client.current_quest)}')
+        summary = ', '.join(client.current_quest)
+        client.logger.info(f'Quest completed: {summary}')
         client.reset_quest_state()
 
     @staticmethod

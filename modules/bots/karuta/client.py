@@ -126,7 +126,7 @@ class KarutaClient(discord.Client):
     async def on_message(self, message):
         if message.author.id != self.BOT_ID:
             return
-        await self.coordinator.handle_karuta_message(self, message)
+        await self.coordinator.handle_karuta_message(message)
 
     async def on_raw_message_edit(self, raw):
         after = getattr(raw, 'message', None)

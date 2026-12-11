@@ -88,7 +88,8 @@ class Hunt:
             extra_missing = [desired_ball] if missing_desired else []
 
             if button is None:
-                client.logger.warning(f'No usable ball button for {name or "Pokemon"} ({rarity})')
+                target_name = name or 'Pokemon'
+                client.logger.warning(f'No usable ball button for {target_name} ({rarity})')
                 await Shop.check_and_buy(client, message, extra_missing=extra_missing or ['pokeball'], out_of_balls=True)
                 client.cooldown_hunt = Hunt._next_cooldown(client)
                 return

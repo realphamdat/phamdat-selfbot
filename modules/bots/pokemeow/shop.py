@@ -76,7 +76,9 @@ def _identify_button_ball(button):
     if custom_id in BALL_CODES:
         return custom_id
 
-    raw = f'{getattr(button.emoji, "name", "") or button.emoji or ""} {button.label or ""}'.lower()
+    emoji_name = getattr(button.emoji, 'name', '') or button.emoji or ''
+    label = button.label or ''
+    raw = f'{emoji_name} {label}'.lower()
     if 'master' in raw:
         return 'masterball'
     if 'dive' in raw:

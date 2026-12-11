@@ -93,13 +93,10 @@ class Captcha:
             return
 
         image_url = Captcha._image_url(message)
+        Captcha._reset_state(client)
         client.captcha_pending = True
         client._captcha_message_id = message.id
         client._captcha_channel = message.channel
-        client._captcha_attempts = 0
-        client._last_captcha_url = None
-        client._current_answer = ''
-        client._wrong_for_current_image.clear()
         client.logger.warning('Image captcha detected')
 
         await cache.notify(
@@ -211,13 +208,17 @@ class Captcha:
             client.logger.info(f'Auto-solved captcha ({attempt_number}/{max_attempts}): {answer}')
 
     @staticmethod
-    async def mark_solved(client, action='solved'):
+    def _reset_state(client):
         client.captcha_pending = False
         client._captcha_message_id = None
         client._captcha_attempts = 0
         client._last_captcha_url = None
         client._current_answer = ''
         client._wrong_for_current_image.clear()
+
+    @staticmethod
+    async def mark_solved(client, action='solved'):
+        Captcha._reset_state(client)
         cache.resolve(client.bot_name, client.user.id, action)
         if action == 'solved':
             client.logger.info('Captcha solved, resuming')
@@ -230,7 +231,7 @@ class Captcha:
             cache.resolve(client.bot_name, client.user.id, 'deleted')
 
     @staticmethod
-    async def handle_web_solve(client, captcha, answer=None):
+    async def handle_web_solve(client, answer=None):
         if not answer:
             return False
         clean_answer = str(answer).strip()
@@ -259,11 +260,6 @@ class Captcha:
 
     @staticmethod
     async def handle_web_delete(client):
-        client.captcha_pending = False
-        client._captcha_message_id = None
-        client._captcha_attempts = 0
-        client._last_captcha_url = None
-        client._current_answer = ''
-        client._wrong_for_current_image.clear()
+        Captcha._reset_state(client)
         client.logger.info('Captcha cleared, resuming')
         return True

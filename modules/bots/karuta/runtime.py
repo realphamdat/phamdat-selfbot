@@ -105,7 +105,9 @@ def start_macro():
     config, _ = _load_config_and_tokens()
     if coordinator:
         coordinator.reload_filters(config)
-    if clients and config.get('grab'):
+    if not config.get('grab'):
+        ocr.release_reader()
+    elif clients and not ocr.is_ready():
         threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
     for client in clients:
         client.reminders_synced = False
@@ -118,7 +120,6 @@ def start_macro():
 def stop_macro():
     for client in clients:
         client.macro_enabled = False
-    ocr.release_reader()
     if clients:
         logger.debug('Macro paused')
 
@@ -180,6 +181,10 @@ async def reload_accounts():
             return
         if coordinator:
             coordinator.reload_filters(config)
+        if not config.get('grab'):
+            ocr.release_reader()
+        elif clients and not ocr.is_ready():
+            threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
         _loaded_state = (config, tokens, cards)
         logger.debug('Reloaded config and card list')
         return

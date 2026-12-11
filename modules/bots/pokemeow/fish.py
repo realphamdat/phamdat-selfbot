@@ -42,6 +42,24 @@ class Fish:
         return '\n'.join(parts)
 
     @staticmethod
+    async def _handle_early_stop(client, lower, nibble_phrase):
+        if 'captcha' in lower:
+            return True
+        if 'you do not have a fishing rod' in lower:
+            client.fish_disabled = True
+            client.logger.warning('No fishing rod, fishing disabled')
+            return True
+        if 'out of balls' in lower:
+            client.logger.warning('Out of balls, restocking from shop')
+            await Shop.check_and_buy(client, out_of_balls=True)
+            return True
+        if nibble_phrase in lower or 'got away' in lower:
+            client.cooldown_fish = Fish._next_cooldown(client)
+            client.logger.info('Fished: no nibble')
+            return True
+        return False
+
+    @staticmethod
     async def run(client):
         if not client.can_run() or client.fish_disabled or time.time() < client.cooldown_fish:
             return
@@ -70,25 +88,13 @@ class Fish:
                 return
 
             lower = Fish._message_text(message).lower()
-            if 'captcha' in lower:
-                return
-            if 'you do not have a fishing rod' in lower:
-                client.fish_disabled = True
-                client.logger.warning('No fishing rod, fishing disabled')
-                return
-            if 'out of balls' in lower:
-                client.logger.warning('Out of balls, restocking from shop')
-                await Shop.check_and_buy(client, out_of_balls=True)
-                return
             if 'please wait' in lower or 'type slower' in lower or 'must wait' in lower:
                 wait_match = re.search(r'(\d+(?:\.\d+)?)\s*s', lower)
                 wait_seconds = float(wait_match.group(1)) + 1.0 if wait_match else 5.0
                 client.cooldown_fish = time.time() + wait_seconds
                 client.logger.debug(f'Fish throttled, waiting {format_duration(wait_seconds)}')
                 return
-            if 'not even a nibble' in lower or 'got away' in lower:
-                client.cooldown_fish = Fish._next_cooldown(client)
-                client.logger.info('Fished: no nibble')
+            if await Fish._handle_early_stop(client, lower, 'not even a nibble'):
                 return
 
             if 'bite' not in lower and 'click the' not in lower and not list(Component.buttons(message)):
@@ -111,19 +117,7 @@ class Fish:
                     client.logger.warning('Fish bite timeout')
                     return
 
-            if 'captcha' in lower:
-                return
-            if 'you do not have a fishing rod' in lower:
-                client.fish_disabled = True
-                client.logger.warning('No fishing rod, fishing disabled')
-                return
-            if 'out of balls' in lower:
-                client.logger.warning('Out of balls, restocking from shop')
-                await Shop.check_and_buy(client, out_of_balls=True)
-                return
-            if 'nibble' in lower or 'got away' in lower:
-                client.cooldown_fish = Fish._next_cooldown(client)
-                client.logger.info('Fished: no nibble')
+            if await Fish._handle_early_stop(client, lower, 'nibble'):
                 return
 
             pull_button = next((button for button in Component.buttons(message) if not button.disabled), None)
@@ -201,7 +195,8 @@ class Fish:
             extra_missing = [desired_ball] if missing_desired else []
 
             if ball_button is None:
-                client.logger.warning(f'No usable ball button for fish {name or "Pokemon"} ({rarity})')
+                target_name = name or 'Pokemon'
+                client.logger.warning(f'No usable ball button for fish {target_name} ({rarity})')
                 await Shop.check_and_buy(client, spawn_message, extra_missing=extra_missing or ['pokeball'], out_of_balls=True)
                 client.cooldown_fish = Fish._next_cooldown(client)
                 return
