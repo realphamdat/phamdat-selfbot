@@ -21,6 +21,7 @@ DAILY_COOLDOWN = 86400
 LU_COOLDOWN = 11
 LU_CACHE_TTL = 7200
 DROP_GRAB_CUTOFF = 50
+OCR_SETTLE_GRACE = 120
 DROP_MIN_LOOKUP_TIME_LEFT = 15
 COMMAND_TIMEOUT = 10
 REMINDER_KEYS = ('Daily', 'Drop', 'Grab')
@@ -438,9 +439,18 @@ class Coordinator:
             target_logger.exception('Unexpected error downloading drop image')
             return
 
+        if ocr.is_cold():
+            deadline = max(deadline, ocr.cold_scan_deadline(DROP_GRAB_CUTOFF + OCR_SETTLE_GRACE))
+            target_logger.debug(
+                f'OCR runtime cold, extending parse window by {format_duration(OCR_SETTLE_GRACE)}'
+            )
+
         cards = []
         for attempt in range(1, http.DEFAULT_ATTEMPTS + 1):
-            if message.id in self._expired_drops or time.monotonic() >= deadline:
+            if message.id in self._expired_drops:
+                return
+            if time.monotonic() >= deadline:
+                target_logger.warning('Drop OCR reached the grab cutoff before parsing')
                 return
             try:
                 cards = await asyncio.to_thread(ocr.parse_drop_bytes, data, card_count)
@@ -455,7 +465,12 @@ class Coordinator:
             target_logger.warning(f'Drop OCR returned no cards, retry {attempt}/{http.DEFAULT_ATTEMPTS}')
             await asyncio.sleep(min(2.0, max(0.5, remaining - 1)))
 
-        if not cards or message.id in self._expired_drops:
+        if message.id in self._expired_drops:
+            return
+        if time.monotonic() >= deadline:
+            target_logger.warning('Drop OCR finished after the grab cutoff')
+            return
+        if not cards:
             return
 
         target_logger.debug(f'OCR parsed: {Coordinator._format_cards(cards)}')
