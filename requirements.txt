@@ -11,6 +11,6 @@ brotli
 Pillow
 numpy
 onnxruntime
-paddlepaddle
+paddlepaddle==3.2.2
 paddleocr
 DrissionPage
