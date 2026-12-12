@@ -65,28 +65,22 @@ def _load_reader():
     os.environ.setdefault('GLOG_minloglevel', '2')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        import paddle
         import paddleocr
 
-        use_gpu = False
-        if paddle.device.is_compiled_with_cuda():
-            try:
-                use_gpu = paddle.device.cuda.device_count() > 0
-            except Exception as error:
-                logger.warning(f'CUDA device check failed, using CPU: {error}')
-        options = {'device': 'gpu:0'} if use_gpu else {'device': 'cpu', 'enable_mkldnn': True, 'cpu_threads': os.cpu_count() or 4}
         reader = paddleocr.PaddleOCR(
             text_detection_model_name=DETECTION_MODEL,
             text_recognition_model_name=RECOGNITION_MODEL,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
-            **options,
+            device='cpu',
+            enable_mkldnn=False,
+            cpu_threads=os.cpu_count() or 4,
         )
         _warmup(reader)
     _reader = reader
     _ready = True
-    logger.debug(f"Loaded and warmed up PaddleOCR ({'GPU' if use_gpu else 'CPU'})")
+    logger.debug('Loaded and warmed up PaddleOCR (CPU)')
     return _reader
 
 
