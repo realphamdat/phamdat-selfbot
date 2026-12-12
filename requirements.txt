@@ -10,6 +10,9 @@ requests
 brotli
 Pillow
 numpy
+opencv-contrib-python
+torch
+torchvision
 onnxruntime
 paddlepaddle==3.2.2
 paddleocr

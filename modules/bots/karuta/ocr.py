@@ -10,6 +10,12 @@ import warnings
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
+try:
+    import paddleocr
+except ImportError as error:
+    print(f'Missing PaddleOCR dependency: {error}')
+    paddleocr = None
+
 from modules.utils import http
 from modules.utils.logger import get_logger
 
@@ -60,13 +66,13 @@ def _load_reader():
     global _reader, _ready
     if _reader is not None:
         return _reader
+    if paddleocr is None:
+        raise RuntimeError('PaddleOCR dependency is unavailable')
 
     os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK', 'True')
     os.environ.setdefault('GLOG_minloglevel', '2')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        import paddleocr
-
         reader = paddleocr.PaddleOCR(
             text_detection_model_name=DETECTION_MODEL,
             text_recognition_model_name=RECOGNITION_MODEL,
