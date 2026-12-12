@@ -1,5 +1,4 @@
 git+https://github.com/dolfies/discord.py-self.git
---find-links https://www.paddlepaddle.org.cn/packages/stable/cpu/paddlepaddle/
 aiohttp
 curl_cffi
 tzlocal
@@ -12,6 +11,6 @@ brotli
 Pillow
 numpy
 onnxruntime
-paddleocr>=3.8,<4
-paddlepaddle>=3.2,<3.3
+paddlepaddle
+paddleocr
 DrissionPage
