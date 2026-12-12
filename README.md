@@ -92,8 +92,6 @@ Open a terminal inside the project folder and run:
 pip install -r requirements.txt
 ```
 
-To run Karuta PaddleOCR on an NVIDIA GPU, install the matching `paddlepaddle-gpu` wheel from [paddlepaddle.org.cn](https://www.paddlepaddle.org.cn/install/quick) in place of `paddlepaddle`; otherwise it runs on CPU with `oneDNN` automatically.
-
 **Add your data**
 
 Put your settings and tokens into the `data/` folder first - this is covered in [SETUP](#setup). The tool reads these files when it starts, or you can edit them directly from the **Data** tab on the web UI.
