@@ -8,7 +8,7 @@ import unicodedata
 import warnings
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 
 try:
     import paddleocr
@@ -28,10 +28,8 @@ NAME_TOP = 0.12
 NAME_BOTTOM = 0.26
 SERIES_TOP = 0.72
 SERIES_BOTTOM = 0.89
-SERIES_CROP_MARGIN = 0.10
 PRINT_TOP = 0.87
 PRINT_BOTTOM = 0.94
-TEXT_FIELDS = ('name', 'series', 'print')
 MIN_CONFIDENCE_BY_FIELD = {'name': 0.18, 'series': 0.18, 'print': 0.12}
 
 _HASH_DIGITS = str.maketrans({
@@ -139,18 +137,6 @@ def clean_print(raw):
     return 999999
 
 
-def _preprocess_box(image, left_fraction=0.18, right_fraction=0.18):
-    width, height = image.size
-    left = int(width * left_fraction)
-    right = max(left + 1, width - int(width * right_fraction))
-    cropped = image.crop((left, 0, right, height))
-    resized = cropped.resize((cropped.width * 3, cropped.height * 3), Image.Resampling.LANCZOS)
-    array = np.asarray(resized)
-    edges = np.concatenate((array[0, :], array[-1, :], array[:, 0], array[:, -1]), axis=0)
-    border_color = tuple(int(channel) for channel in np.median(edges, axis=0))
-    return ImageOps.expand(resized, border=12, fill=border_color)
-
-
 def _read_lines(result, min_confidence):
     spans = []
     polygons = result['rec_polys']
@@ -188,13 +174,9 @@ def infer_card_count(width, height, hint=0):
 def _card_crops(card_image, height):
     width = card_image.width
     return (
-        _preprocess_box(card_image.crop((0, int(height * NAME_TOP), width, int(height * NAME_BOTTOM)))),
-        _preprocess_box(
-            card_image.crop((0, int(height * SERIES_TOP), width, int(height * SERIES_BOTTOM))),
-            SERIES_CROP_MARGIN,
-            SERIES_CROP_MARGIN,
-        ),
-        _preprocess_box(card_image.crop((0, int(height * PRINT_TOP), width, int(height * PRINT_BOTTOM))), 0.25, 0.05),
+        card_image.crop((0, int(height * NAME_TOP), width, int(height * NAME_BOTTOM))),
+        card_image.crop((0, int(height * SERIES_TOP), width, int(height * SERIES_BOTTOM))),
+        card_image.crop((0, int(height * PRINT_TOP), width, int(height * PRINT_BOTTOM))),
     )
 
 
