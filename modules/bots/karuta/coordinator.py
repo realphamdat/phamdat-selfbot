@@ -447,24 +447,15 @@ class Coordinator:
             target_logger.exception('Unexpected error downloading drop image')
             return
 
-        cards = []
-        for attempt in range(1, http.DEFAULT_ATTEMPTS + 1):
-            if message.id in self._expired_drops or time.monotonic() >= deadline:
-                return
-            try:
-                cards = await asyncio.to_thread(ocr.parse_drop_bytes, data, card_count)
-            except Exception:
-                target_logger.exception(f'Drop OCR error (attempt {attempt}/{http.DEFAULT_ATTEMPTS})')
-                cards = []
-            if cards:
-                break
-            remaining = deadline - time.monotonic()
-            if attempt >= http.DEFAULT_ATTEMPTS or remaining <= 2:
-                break
-            target_logger.warning(f'Drop OCR returned no cards, retry {attempt}/{http.DEFAULT_ATTEMPTS}')
-            await asyncio.sleep(min(2.0, max(0.5, remaining - 1)))
+        if message.id in self._expired_drops or time.monotonic() >= deadline:
+            return
+        try:
+            cards = await asyncio.to_thread(ocr.parse_drop_bytes, data, card_count)
+        except Exception:
+            target_logger.exception('Drop OCR failed')
+            return
 
-        if not cards or message.id in self._expired_drops:
+        if not cards or message.id in self._expired_drops or time.monotonic() >= deadline:
             return
 
         target_logger.debug(f'OCR parsed: {Coordinator._format_cards(cards)}')

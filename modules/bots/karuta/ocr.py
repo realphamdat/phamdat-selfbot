@@ -1,8 +1,11 @@
 import difflib
 import gc
 import io
+import os
 import re
 import threading
+import unicodedata
+import warnings
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
@@ -12,11 +15,14 @@ from modules.utils.logger import get_logger
 
 logger = get_logger('karuta.ocr')
 
+DETECTION_MODEL = 'PP-OCRv6_medium_det'
+RECOGNITION_MODEL = 'PP-OCRv6_medium_rec'
+
 NAME_TOP = 0.12
 NAME_BOTTOM = 0.26
 SERIES_TOP = 0.72
 SERIES_BOTTOM = 0.89
-SERIES_CROP_MARGIN = 0.03
+SERIES_CROP_MARGIN = 0.10
 PRINT_TOP = 0.87
 PRINT_BOTTOM = 0.94
 TEXT_FIELDS = ('name', 'series', 'print')
@@ -27,11 +33,10 @@ _HASH_DIGITS = str.maketrans({
     'S': '5', 's': '5', 'B': '8', 'Z': '2', 'z': '2',
 })
 _PLAIN_DIGITS = str.maketrans({'O': '0', 'o': '0', 'I': '1', 'l': '1', '|': '1'})
-_ALPHA_HOMOGLYPHS = str.maketrans({'0': 'o', '1': 'i', 'v': 'u'})
 
 _reader = None
 _ready = False
-_lock = threading.RLock()
+_lock = threading.Lock()
 
 
 def is_ready():
@@ -43,84 +48,84 @@ def _warmup(reader):
     draw = ImageDraw.Draw(sample)
     draw.text((24, 24), 'Character Name', fill=(235, 230, 220))
     draw.text((24, 68), 'Anime Series #1234', fill=(235, 230, 220))
-    _predict(reader, [sample])
+    list(reader.predict(input=[np.asarray(sample)]))
 
 
 def _get_reader():
-    global _reader, _ready
     with _lock:
-        if _reader is None:
-            import paddleocr
+        return _load_reader()
 
-            reader = paddleocr.PaddleOCR(
-                lang='en',
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-            )
-            _warmup(reader)
-            _reader = reader
-            _ready = True
-            logger.debug('Loaded and warmed up PaddleOCR reader')
+
+def _load_reader():
+    global _reader, _ready
+    if _reader is not None:
         return _reader
+
+    os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK', 'True')
+    os.environ.setdefault('GLOG_minloglevel', '2')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        import paddle
+        import paddleocr
+
+        use_gpu = False
+        if paddle.device.is_compiled_with_cuda():
+            try:
+                use_gpu = paddle.device.cuda.device_count() > 0
+            except Exception as error:
+                logger.warning(f'CUDA device check failed, using CPU: {error}')
+        options = {'device': 'gpu:0'} if use_gpu else {'device': 'cpu', 'enable_mkldnn': True, 'cpu_threads': os.cpu_count() or 4}
+        reader = paddleocr.PaddleOCR(
+            text_detection_model_name=DETECTION_MODEL,
+            text_recognition_model_name=RECOGNITION_MODEL,
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+            **options,
+        )
+        _warmup(reader)
+    _reader = reader
+    _ready = True
+    logger.debug(f"Loaded and warmed up PaddleOCR ({'GPU' if use_gpu else 'CPU'})")
+    return _reader
 
 
 def preload_reader():
     try:
         _get_reader()
     except Exception as error:
-        logger.warning(f'Failed to preload PaddleOCR reader: {error}')
+        logger.warning(f'Failed to preload PaddleOCR: {error}')
 
 
 def release_reader():
     global _reader, _ready
     with _lock:
         _ready = False
-        reader = _reader
-        _reader = None
-        if reader is None:
-            return
-        reader.close()
-        gc.collect()
-    logger.debug('Released PaddleOCR reader')
+        reader, _reader = _reader, None
+        if reader is not None:
+            reader.close()
+    if reader is None:
+        return
+    gc.collect()
+    logger.debug('Released PaddleOCR')
 
 
 def normalize_text(text):
-    return ' '.join(re.findall(r'[a-z0-9]+', (text or '').lower()))
-
-
-def _canonical_words(normalized):
-    words = []
-    for token in normalized.split():
-        if not token.isdigit() and any(char.isalpha() for char in token):
-            token = token.translate(_ALPHA_HOMOGLYPHS)
-        words.append(token)
-    return words
-
-
-def _fix_mid_word_caps(name):
-    return re.sub(r'(?<=[A-Z])([A-Z])(?=[a-z])', lambda match: match.group(1).lower(), name)
+    normalized = unicodedata.normalize('NFKD', (text or '').casefold())
+    characters = ''.join(
+        character if character.isalnum() else ' '
+        for character in normalized
+        if not unicodedata.combining(character)
+    )
+    return ' '.join(characters.split())
 
 
 def clean_name(raw):
-    name = re.sub(r'[^\x20-\x7E]', ' ', raw or '')
-    name = re.sub(r'^[^A-Za-z0-9]+', '', name)
-    name = re.sub(r'[^A-Za-z0-9!?:.)\]]+$', '', name)
-    name = re.sub(r'\s+', ' ', name).strip()
-    name = re.sub(r'^[A-Z]{2,}(?=[A-Z][a-z]{2,})', '', name)
-    name = _fix_mid_word_caps(name)
-    if name and name[0].islower():
-        name = name[0].upper() + name[1:]
-    name = re.sub(r'(?<= )!(?= )', 'I', name)
-    name = re.sub(r'([a-z])([A-Z])', r'\1 \2', name)
-    name = re.sub(r'([A-Za-z])(\d)', r'\1 \2', name)
-    return name.strip()
+    return ' '.join(unicodedata.normalize('NFC', raw or '').split())
 
 
 def clean_print(raw):
     text = (raw or '').strip()
-    if not text:
-        return 999999
     hashed = re.search(r'#\s*([0-9OolISsBZz|]+)', text)
     if hashed:
         digits = re.search(r'\d+', hashed.group(1).translate(_HASH_DIGITS))
@@ -129,10 +134,9 @@ def clean_print(raw):
     for token in re.split(r'[\s·•.\-◈/|:]+', text):
         cleaned = re.sub(r'^[^0-9OolI|]+|[^0-9OolI|]+$', '', token)
         translated = cleaned.translate(_PLAIN_DIGITS)
-        if translated.isdigit():
+        if re.search(r'\d', cleaned) and translated.isdigit():
             return int(translated)
-    fallback = re.search(r'\d+', text.translate(_PLAIN_DIGITS))
-    return int(fallback.group(0)) if fallback else 999999
+    return 999999
 
 
 def _preprocess_box(image, left_fraction=0.18, right_fraction=0.18):
@@ -147,34 +151,19 @@ def _preprocess_box(image, left_fraction=0.18, right_fraction=0.18):
     return ImageOps.expand(resized, border=12, fill=border_color)
 
 
-def _predict(reader, crops):
-    with _lock:
-        predictions = reader.predict(input=[np.asarray(crop) for crop in crops])
-    if len(predictions) != len(crops):
-        raise RuntimeError(f'PaddleOCR returned {len(predictions)} results for {len(crops)} crops')
-    return predictions
-
-
-def _read_prediction(result, min_confidence):
-    result_data = result.json
-    if not isinstance(result_data, dict):
-        raise TypeError('PaddleOCR returned an invalid result')
-    result_data = result_data.get('res', result_data)
-    texts = result_data.get('rec_texts')
-    scores = result_data.get('rec_scores')
-    polygons = result_data.get('rec_polys', result_data.get('dt_polys'))
-    if texts is None or scores is None or polygons is None:
-        raise KeyError('PaddleOCR result is missing text, score, or box data')
-    if not len(texts) == len(scores) == len(polygons):
-        raise RuntimeError('PaddleOCR returned mismatched text, score, and box results')
+def _read_lines(result, min_confidence):
     spans = []
+    polygons = result['rec_polys']
+    texts = result['rec_texts']
+    scores = result['rec_scores']
+    if not len(polygons) == len(texts) == len(scores):
+        raise RuntimeError('PaddleOCR returned mismatched text, score, and box results')
     for polygon, text, confidence in zip(polygons, texts, scores):
-        stripped = (text or '').strip()
+        stripped = text.strip()
         if not stripped or float(confidence) < min_confidence:
             continue
-        xs = [point[0] for point in polygon]
         ys = [point[1] for point in polygon]
-        spans.append((min(xs), (min(ys) + max(ys)) / 2.0, max(1.0, max(ys) - min(ys)), stripped))
+        spans.append((min(point[0] for point in polygon), (min(ys) + max(ys)) / 2.0, max(1.0, max(ys) - min(ys)), stripped))
     if not spans:
         return ''
     spans.sort(key=lambda item: item[1])
@@ -187,15 +176,6 @@ def _read_prediction(result, min_confidence):
     return ' '.join(text for _, _, items in lines for _, text in sorted(items, key=lambda pair: pair[0])).strip()
 
 
-def _read_texts(reader, crops, minimum_confidences):
-    if len(crops) != len(minimum_confidences):
-        raise ValueError('Each OCR crop must have one confidence threshold')
-    return [
-        _read_prediction(prediction, minimum_confidence)
-        for prediction, minimum_confidence in zip(_predict(reader, crops), minimum_confidences)
-    ]
-
-
 def infer_card_count(width, height, hint=0):
     if hint and hint > 0:
         return hint
@@ -205,30 +185,17 @@ def infer_card_count(width, height, hint=0):
     return max(1, min(10, guessed))
 
 
-def _prepare_drop_crops(image, count):
-    width, height = image.size
-    regions = []
-    for index in range(count):
-        left_x = round(index * width / count)
-        right_x = round((index + 1) * width / count)
-        card_image = image.crop((left_x, 0, right_x, height))
-        slice_width = card_image.width
-        regions.append({
-            'name': _preprocess_box(
-                card_image.crop((0, int(height * NAME_TOP), slice_width, int(height * NAME_BOTTOM))),
-            ),
-            'series': _preprocess_box(
-                card_image.crop((0, int(height * SERIES_TOP), slice_width, int(height * SERIES_BOTTOM))),
-                left_fraction=SERIES_CROP_MARGIN,
-                right_fraction=SERIES_CROP_MARGIN,
-            ),
-            'print': _preprocess_box(
-                card_image.crop((0, int(height * PRINT_TOP), slice_width, int(height * PRINT_BOTTOM))),
-                left_fraction=0.25,
-                right_fraction=0.05,
-            ),
-        })
-    return regions
+def _card_crops(card_image, height):
+    width = card_image.width
+    return (
+        _preprocess_box(card_image.crop((0, int(height * NAME_TOP), width, int(height * NAME_BOTTOM)))),
+        _preprocess_box(
+            card_image.crop((0, int(height * SERIES_TOP), width, int(height * SERIES_BOTTOM))),
+            SERIES_CROP_MARGIN,
+            SERIES_CROP_MARGIN,
+        ),
+        _preprocess_box(card_image.crop((0, int(height * PRINT_TOP), width, int(height * PRINT_BOTTOM))), 0.25, 0.05),
+    )
 
 
 def parse_drop_bytes(data, card_count=0):
@@ -236,20 +203,25 @@ def parse_drop_bytes(data, card_count=0):
         image = source_image.convert('RGB')
     width, height = image.size
     count = infer_card_count(width, height, card_count)
-    regions = _prepare_drop_crops(image, count)
-    crops = [region[field] for region in regions for field in TEXT_FIELDS]
-    minimum_confidences = [MIN_CONFIDENCE_BY_FIELD[field] for _ in regions for field in TEXT_FIELDS]
+
+    crops = []
+    for index in range(count):
+        card_image = image.crop((round(index * width / count), 0, round((index + 1) * width / count), height))
+        crops.extend(np.asarray(crop) for crop in _card_crops(card_image, height))
+
     with _lock:
-        raw_texts = _read_texts(_get_reader(), crops, minimum_confidences)
+        results = list(_load_reader().predict(input=crops))
+    if len(results) != len(crops):
+        raise RuntimeError(f'PaddleOCR returned {len(results)} results for {len(crops)} crops')
 
     cards = []
     for index in range(count):
-        field_start = index * len(TEXT_FIELDS)
+        offset = index * 3
         cards.append({
             'index': index,
-            'name': clean_name(raw_texts[field_start]) or f'Card {index + 1}',
-            'series': clean_name(raw_texts[field_start + 1]),
-            'print': clean_print(raw_texts[field_start + 2]),
+            'name': clean_name(_read_lines(results[offset], MIN_CONFIDENCE_BY_FIELD['name'])) or f'Card {index + 1}',
+            'series': clean_name(_read_lines(results[offset + 1], MIN_CONFIDENCE_BY_FIELD['series'])),
+            'print': clean_print(_read_lines(results[offset + 2], MIN_CONFIDENCE_BY_FIELD['print'])),
             'wishes': None,
         })
     return cards
@@ -281,12 +253,12 @@ def _matches_target(card_normalized, target, allow_reversed_pair=False):
     if not card_normalized or not target:
         return False
 
-    card_words = _canonical_words(card_normalized)
+    card_words = card_normalized.split()
     canonical_card = ' '.join(card_words)
     padded = f' {canonical_card} '
     compact_card = ''.join(card_words)
 
-    target_words = _canonical_words(target)
+    target_words = target.split()
     canonical_target = ' '.join(target_words)
     if f' {canonical_target} ' in padded:
         return True
