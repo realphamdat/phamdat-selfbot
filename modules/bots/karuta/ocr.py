@@ -74,7 +74,7 @@ def _load_reader():
             use_doc_unwarping=False,
             use_textline_orientation=False,
             device='cpu',
-            enable_mkldnn=False,
+            enable_mkldnn=True,
             cpu_threads=os.cpu_count() or 4,
         )
         _warmup(reader)
