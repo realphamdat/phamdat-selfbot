@@ -81,9 +81,14 @@ class KarutaClient(discord.Client):
                 if self.can_run():
                     try:
                         self.logger.debug('Voting on top.gg')
-                        if await asyncio.to_thread(topgg.vote, self.BOT_ID, self.token):
-                            self.logger.info('Voted on top.gg (next in 12h)')
-                            await asyncio.sleep(12 * 3600)
+                        outcome, cooldown = await asyncio.to_thread(topgg.vote, self.BOT_ID, self.token)
+                        if outcome == 'voted':
+                            self.logger.info(f'Voted on top.gg (next in {format_duration(cooldown)})')
+                            await asyncio.sleep(cooldown)
+                            continue
+                        if outcome == 'already':
+                            self.logger.info(f'Already voted on top.gg (next in {format_duration(cooldown)})')
+                            await asyncio.sleep(cooldown)
                             continue
                         wait = random.randint(600, 1200)
                         self.logger.warning(f'Top.gg vote failed, retry in {format_duration(wait)}')
@@ -124,15 +129,19 @@ class KarutaClient(discord.Client):
             pass
 
     async def on_message(self, message):
-        if message.author.id != self.BOT_ID:
-            return
-        await self.coordinator.handle_karuta_message(message)
+        if message.author.id == self.BOT_ID:
+            await self.coordinator.handle_karuta_message(message)
+        elif getattr(message.author, 'bot', False):
+            await self.coordinator.handle_analyzer_message(message)
 
     async def on_raw_message_edit(self, raw):
         after = getattr(raw, 'message', None)
-        if not after or after.author.id != self.BOT_ID:
+        if not after:
             return
-        await self.coordinator.handle_karuta_edit(after)
+        if after.author.id == self.BOT_ID:
+            await self.coordinator.handle_karuta_edit(after)
+        elif getattr(after.author, 'bot', False):
+            await self.coordinator.handle_analyzer_message(after)
 
     async def close(self):
         task = self._connection._ready_task

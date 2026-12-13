@@ -41,6 +41,8 @@ POKEMEOW_DEFAULT_CONFIG = {
             'super_rare': 'ultraball',
             'legendary': 'diveball',
             'shiny': 'masterball',
+            'shiny_event': 'masterball',
+            'shiny_full_odds': 'premierball',
             'golden': 'masterball',
         },
     },

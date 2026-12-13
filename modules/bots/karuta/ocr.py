@@ -10,12 +10,6 @@ import warnings
 import numpy as np
 from PIL import Image, ImageDraw
 
-try:
-    import paddleocr
-except ImportError as error:
-    print(f'Missing PaddleOCR dependency: {error}')
-    paddleocr = None
-
 from modules.utils import http
 from modules.utils.logger import get_logger
 
@@ -60,31 +54,52 @@ def _get_reader():
         return _load_reader()
 
 
+def _build_reader(device):
+    import paddleocr
+
+    options = {
+        'text_detection_model_name': DETECTION_MODEL,
+        'text_recognition_model_name': RECOGNITION_MODEL,
+        'use_doc_orientation_classify': False,
+        'use_doc_unwarping': False,
+        'use_textline_orientation': False,
+        'device': device,
+    }
+    if device == 'cpu':
+        options['enable_mkldnn'] = True
+        options['cpu_threads'] = os.cpu_count() or 4
+    reader = paddleocr.PaddleOCR(**options)
+    _warmup(reader)
+    return reader
+
+
 def _load_reader():
     global _reader, _ready
     if _reader is not None:
         return _reader
-    if paddleocr is None:
-        raise RuntimeError('PaddleOCR dependency is unavailable')
 
     os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK', 'True')
     os.environ.setdefault('GLOG_minloglevel', '2')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        reader = paddleocr.PaddleOCR(
-            text_detection_model_name=DETECTION_MODEL,
-            text_recognition_model_name=RECOGNITION_MODEL,
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=False,
-            device='cpu',
-            enable_mkldnn=True,
-            cpu_threads=os.cpu_count() or 4,
-        )
-        _warmup(reader)
+        import paddle
+
+        use_gpu = bool(paddle.device.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0)
+        if use_gpu:
+            try:
+                reader = _build_reader('gpu:0')
+                label = 'GPU'
+            except Exception as error:
+                logger.warning(f'GPU OCR init failed ({error}), falling back to CPU')
+                reader = _build_reader('cpu')
+                label = 'CPU'
+        else:
+            reader = _build_reader('cpu')
+            label = 'CPU'
+
     _reader = reader
     _ready = True
-    logger.debug('Loaded and warmed up PaddleOCR (CPU)')
+    logger.debug(f'Loaded and warmed up PaddleOCR ({label})')
     return _reader
 
 
@@ -295,46 +310,45 @@ def match_card_rule(card, rules):
     return None
 
 
-def evaluate_static(card, rules, filter_config):
-    rule_tier = match_card_rule(card, rules)
-    if rule_tier is not None:
-        return rule_tier
-    max_print = int((filter_config or {}).get('print', 0) or 0)
-    if max_print > 0 and int(card.get('print', 999999)) <= max_print:
-        return 2
-    return None
-
-
 def select_cards(cards, rules, filter_config):
     config = filter_config or {}
-    max_print = int(config.get('print', 0) or 0)
+    use_bot = bool(config.get('bot', True))
     min_wishlist = int(config.get('wishlist', 0) or 0)
+    max_print = 0 if use_bot else int(config.get('print', 0) or 0)
 
     ranked = []
     for card in cards:
-        print_number = int(card.get('print', 999999))
+        raw_print = card.get('print')
+        print_number = int(raw_print) if raw_print is not None else 999999
         wishes = card.get('wishes')
+        wish_count = int(wishes) if wishes is not None else -1
         rule_tier = match_card_rule(card, rules)
 
         if rule_tier == 0:
             tier = 0
             reason = 'card'
+            primary = -wish_count
+            secondary = print_number
         elif rule_tier == 1:
             tier = 1
             reason = 'series'
-        elif max_print > 0 and print_number <= max_print:
+            primary = -wish_count
+            secondary = print_number
+        elif min_wishlist > 0 and wish_count >= min_wishlist:
             tier = 2
-            reason = 'print'
-        elif min_wishlist > 0 and wishes is not None and int(wishes) >= min_wishlist:
-            tier = 3
             reason = 'wishlist'
+            primary = -wish_count
+            secondary = print_number
+        elif max_print > 0 and print_number <= max_print:
+            tier = 3
+            reason = 'print'
+            primary = print_number
+            secondary = -wish_count
         else:
             continue
 
         card_copy = dict(card)
         card_copy['reason'] = reason
-        primary = print_number if tier < 3 else -int(wishes)
-        secondary = -(int(wishes) if wishes is not None else 0) if tier < 3 else print_number
         ranked.append((tier, primary, secondary, card['index'], card_copy))
 
     ranked.sort(key=lambda item: (item[0], item[1], item[2], item[3]))

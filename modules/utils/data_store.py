@@ -1,14 +1,13 @@
+from copy import deepcopy
 import json
 import os
 import tempfile
 
-from copy import deepcopy
-
 
 def read_text(path, default=''):
     try:
-        with open(path, encoding='utf-8') as f:
-            return f.read()
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
     except FileNotFoundError:
         return default
 
@@ -17,8 +16,8 @@ def write_text(path, content):
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(content)
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.write(content)
 
 
 def read_lines(path):
@@ -32,8 +31,8 @@ def read_lines(path):
 
 def read_json(path, default=None):
     try:
-        with open(path, encoding='utf-8') as f:
-            return json.load(f)
+        with open(path, encoding='utf-8') as handle:
+            return json.load(handle)
     except FileNotFoundError:
         return default
 
@@ -41,15 +40,15 @@ def read_json(path, default=None):
 def write_json(path, data):
     folder = os.path.dirname(path) or '.'
     os.makedirs(folder, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix='.tmp-', suffix='.json', dir=folder, text=True)
+    descriptor, temp_path = tempfile.mkstemp(prefix='.tmp-', suffix='.json', dir=folder, text=True)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-            f.write('\n')
-        os.replace(tmp_path, path)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+            json.dump(data, handle, indent=4, ensure_ascii=False)
+            handle.write('\n')
+        os.replace(temp_path, path)
     except Exception:
         try:
-            os.remove(tmp_path)
+            os.remove(temp_path)
         except OSError:
             pass
         raise

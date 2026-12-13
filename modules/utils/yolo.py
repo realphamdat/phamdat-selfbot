@@ -8,26 +8,6 @@ import types
 import numpy as np
 from PIL import Image, ImageOps
 
-try:
-    import cv2
-except ImportError as error:
-    print(f'Missing YOLO dependency cv2: {error}')
-    cv2 = None
-
-try:
-    import torch
-    import torch.nn as nn
-except ImportError as error:
-    print(f'Missing YOLO dependency torch: {error}')
-    torch = None
-    nn = None
-
-try:
-    import torchvision
-except ImportError as error:
-    print(f'Missing YOLO dependency torchvision: {error}')
-    torchvision = None
-
 from modules.utils import http
 from modules.utils.logger import get_logger
 
@@ -168,8 +148,10 @@ class YoloSolver:
         logger.debug(f'Loaded {self.model_path} ({device.type.upper()})')
 
     def predict(self, data, max_count=0):
-        if cv2 is None or torch is None or nn is None or torchvision is None:
-            raise RuntimeError('YOLO dependencies are unavailable')
+        import cv2
+        import torch
+        import torch.nn as nn
+        import torchvision
 
         with self.lock:
             if self.network is None:

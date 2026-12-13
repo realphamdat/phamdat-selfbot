@@ -22,8 +22,18 @@ LU_COOLDOWN = 11
 LU_CACHE_TTL = 7200
 DROP_GRAB_CUTOFF = 50
 DROP_MIN_LOOKUP_TIME_LEFT = 1
+ANALYSIS_TIMEOUT = 12
+ANALYSIS_SETTLE_DELAY = 0.8
 COMMAND_TIMEOUT = 10
 REMINDER_KEYS = ('Daily', 'Drop', 'Grab')
+
+ANALYSIS_WISH_PATTERN = re.compile(
+    r'[`*_]*(?:[♡♥❤]\ufe0f?|<a?:[a-zA-Z0-9_]*(?:heart|wish)[a-zA-Z0-9_]*:\d+>)[\s`*_]*([\d,]+)[\s`*_]*'
+)
+ANALYSIS_BADGE_PATTERN = re.compile(
+    r'\[(?:LOW|MID|HIGH|SINGLE)[- ]?(?:PRINT|WISH)[^\]]*\]|\(\d{1,3}%\)|<@[!&]?\d+>|<#\d+>|<a?:[a-zA-Z0-9_]+:\d+>',
+    re.IGNORECASE,
+)
 
 
 class Coordinator:
@@ -34,7 +44,11 @@ class Coordinator:
 
         self._seen_drops = collections.deque(maxlen=300)
         self._seen_events = collections.deque(maxlen=300)
+        self._seen_analysis = collections.deque(maxlen=300)
         self._expired_drops = collections.deque(maxlen=300)
+        self._analysis_cards = collections.OrderedDict()
+        self._analysis_events = {}
+        self._reply_to_drop = collections.OrderedDict()
         self._claiming = set()
         self._lu_cache = {}
         self._command_lock = asyncio.Lock()
@@ -51,6 +65,10 @@ class Coordinator:
 
     def stop(self):
         self._claiming.clear()
+        self._analysis_cards.clear()
+        self._reply_to_drop.clear()
+        for event in list(self._analysis_events.values()):
+            event.set()
 
     def _drop_channel_id(self):
         return int(self.config.get('channel') or 0)
@@ -96,10 +114,14 @@ class Coordinator:
         ordered = self.clients[last_index + 1:] + self.clients[:last_index + 1]
         return next((client for client in ordered if client in ready), ready[0])
 
+    def _uses_bot_filter(self):
+        return bool((self.config.get('filter') or {}).get('bot', True))
+
     def _can_drop(self, client):
+        ocr_required = bool(self.config.get('grab') and not self._uses_bot_filter())
         return (
             bool(self.config.get('drop', {}).get('enabled'))
-            and (not self.config.get('grab') or ocr.is_ready())
+            and (not ocr_required or ocr.is_ready())
             and not self._pending_drop_messages
             and client is self._next_drop_client()
         )
@@ -134,7 +156,10 @@ class Coordinator:
                     parts.append(field.value)
             if embed.footer and embed.footer.text:
                 parts.append(embed.footer.text)
-        return '\n'.join(parts)
+        component_text = Component.text(message)
+        if component_text:
+            parts.append(component_text)
+        return '\n'.join(part for part in parts if part)
 
     @staticmethod
     def _matches_sent(message, sent_id):
@@ -331,6 +356,203 @@ class Coordinator:
         if 'this drop has expired' in (message.content or '').lower():
             if message.id not in self._expired_drops:
                 self._expired_drops.append(message.id)
+            event = self._analysis_events.get(message.id)
+            if event is not None:
+                event.set()
+
+    async def handle_analyzer_message(self, message):
+        if not self.config.get('grab') or not self._uses_bot_filter():
+            return
+        drop_channel_id = self._drop_channel_id()
+        if drop_channel_id > 0 and message.channel.id != drop_channel_id:
+            return
+
+        reference = getattr(message, 'reference', None)
+        drop_id = getattr(reference, 'message_id', None) or self._reply_to_drop.get(message.id)
+        if not drop_id:
+            return
+
+        self._reply_to_drop[message.id] = drop_id
+        while len(self._reply_to_drop) > 200:
+            self._reply_to_drop.popitem(last=False)
+
+        text = Coordinator._message_text(message)
+        if not text:
+            return
+        dedup_key = (message.id, text)
+        if dedup_key in self._seen_analysis:
+            return
+        self._seen_analysis.append(dedup_key)
+
+        parsed = Coordinator._parse_analysis_cards(text)
+        if not parsed:
+            return
+
+        bucket = self._analysis_cards.setdefault(drop_id, {})
+        for card in parsed:
+            existing = bucket.get(card['index'])
+            if existing is None or (not existing.get('series') and card.get('series')):
+                bucket[card['index']] = card
+        while len(self._analysis_cards) > 100:
+            self._analysis_cards.popitem(last=False)
+
+        event = self._analysis_events.get(drop_id)
+        if event is not None:
+            event.set()
+
+    @staticmethod
+    def _extract_slot_index(prefix):
+        for emoji_name in reversed(re.findall(r'<a?:([a-zA-Z0-9_]+):\d+>', prefix)):
+            digit_match = re.search(r'(?<!\d)([1-9])(?!\d)', emoji_name)
+            if digit_match:
+                return int(digit_match.group(1)) - 1
+
+        clean_prefix = re.sub(r'<a?:[a-zA-Z0-9_]+:\d+>', ' ', prefix)
+        keycap_match = re.search(r'([1-9])\ufe0f?\u20e3', clean_prefix)
+        if keycap_match:
+            return int(keycap_match.group(1)) - 1
+
+        for index, symbol in enumerate('①②③④⑤⑥⑦⑧⑨'):
+            if symbol in clean_prefix:
+                return index
+
+        plain_match = re.search(r'(?:^|[\s`*_\[(#])([1-9])(?:[\s`*_.\]):\-]|$)', clean_prefix)
+        if plain_match:
+            return int(plain_match.group(1)) - 1
+        return None
+
+    @staticmethod
+    def _clean_analysis_field(raw):
+        cleaned = ANALYSIS_BADGE_PATTERN.sub('', raw or '')
+        cleaned = cleaned.replace('**', '').replace('__', '').replace('`', '')
+        cleaned = re.sub(r'[\s🔥⭐✨💎🌸🎉🚨]+$', '', cleaned)
+        return ocr.clean_name(cleaned)
+
+    @staticmethod
+    def _is_metadata_segment(segment):
+        plain = segment.strip().strip('`*_ ')
+        if not plain:
+            return True
+        if re.fullmatch(r'#\s*\d+|p\d+', plain, re.IGNORECASE):
+            return True
+        if re.fullmatch(r'(?:◈|ed(?:ition)?\s*)\s*\d+', plain, re.IGNORECASE):
+            return True
+        return False
+
+    @staticmethod
+    def _parse_analysis_cards(text):
+        lower_text = (text or '').lower()
+        series_first = 'dropped cards' in lower_text or 'apricot' in lower_text
+        cards_by_index = {}
+
+        for raw_line in (text or '').splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('-#') or line.startswith('```'):
+                continue
+
+            wish_match = ANALYSIS_WISH_PATTERN.search(line)
+            if not wish_match:
+                continue
+
+            slot_index = Coordinator._extract_slot_index(line[:wish_match.start()])
+            if slot_index is None:
+                continue
+
+            wishes = int(wish_match.group(1).replace(',', ''))
+            tail = ANALYSIS_BADGE_PATTERN.sub('', line[wish_match.end():]).strip()
+            tail = re.sub(r'^[\s·•‧|\-–—:]+', '', tail).strip()
+            if not tail:
+                continue
+
+            if re.search(r'[·•‧|]', tail):
+                raw_segments = re.split(r'\s*[·•‧|]\s*', tail)
+            elif re.search(r'\s+[-–—]\s+', tail):
+                raw_segments = re.split(r'\s+[-–—]\s+', tail)
+            else:
+                raw_segments = [tail]
+
+            segments = [seg.strip() for seg in raw_segments if not Coordinator._is_metadata_segment(seg)]
+            if len(segments) > 2:
+                segments = [
+                    seg for seg in segments
+                    if not re.fullmatch(r'`[a-z0-9]{5,8}`', seg.strip())
+                ]
+            if not segments:
+                continue
+
+            if len(segments) == 1:
+                bold = re.search(r'\*\*([^*\n]+)\*\*', segments[0])
+                name = ocr.clean_name(bold.group(1)) if bold else Coordinator._clean_analysis_field(segments[0])
+                series = ''
+            else:
+                first, second = segments[0], segments[-1]
+                first_bold = re.search(r'\*\*([^*\n]+)\*\*', first)
+                second_bold = re.search(r'\*\*([^*\n]+)\*\*', second)
+                if first_bold and not second_bold:
+                    name = ocr.clean_name(first_bold.group(1))
+                    series = Coordinator._clean_analysis_field(second)
+                elif second_bold and not first_bold:
+                    name = ocr.clean_name(second_bold.group(1))
+                    series = Coordinator._clean_analysis_field(first)
+                elif series_first:
+                    series = Coordinator._clean_analysis_field(first)
+                    name = Coordinator._clean_analysis_field(second)
+                else:
+                    name = Coordinator._clean_analysis_field(first)
+                    series = Coordinator._clean_analysis_field(second)
+
+            if not name:
+                continue
+
+            cards_by_index[slot_index] = {
+                'index': slot_index,
+                'name': name,
+                'series': series,
+                'print': None,
+                'wishes': wishes,
+            }
+
+        return [cards_by_index[index] for index in sorted(cards_by_index)]
+
+    async def _wait_drop_analysis(self, drop_id, card_count, deadline):
+        expected = max(1, int(card_count or 3))
+        wait_limit = min(deadline, time.monotonic() + ANALYSIS_TIMEOUT)
+        event = self._analysis_events.get(drop_id)
+        if event is None:
+            event = asyncio.Event()
+            self._analysis_events[drop_id] = event
+
+        first_partial_at = None
+        try:
+            while drop_id not in self._expired_drops and self._ready_clients():
+                bucket = self._analysis_cards.get(drop_id)
+                if bucket:
+                    if len(bucket) >= expected:
+                        return [bucket[index] for index in sorted(bucket)]
+                    if first_partial_at is None:
+                        first_partial_at = time.monotonic()
+
+                now = time.monotonic()
+                target_end = min(wait_limit, first_partial_at + ANALYSIS_SETTLE_DELAY) if first_partial_at else wait_limit
+                remaining = target_end - now
+                if remaining <= 0:
+                    break
+
+                event.clear()
+                bucket = self._analysis_cards.get(drop_id)
+                if bucket and len(bucket) >= expected:
+                    return [bucket[index] for index in sorted(bucket)]
+
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=min(0.5, remaining))
+                except asyncio.TimeoutError:
+                    pass
+
+            bucket = self._analysis_cards.get(drop_id) or {}
+            return [bucket[index] for index in sorted(bucket)]
+        finally:
+            self._analysis_events.pop(drop_id, None)
+            self._analysis_cards.pop(drop_id, None)
 
     async def handle_karuta_message(self, message):
         content = message.content or ''
@@ -418,11 +640,22 @@ class Coordinator:
             self._pending_drop_messages -= 1
 
     @staticmethod
+    def _format_card_stats(card):
+        stats = []
+        if card.get('print') is not None and card['print'] < 999999:
+            stats.append(f"#{card['print']}")
+        if card.get('wishes') is not None:
+            stats.append(f"♡{card['wishes']}")
+        return ', '.join(stats)
+
+    @staticmethod
     def _format_cards(cards):
         parts = []
         for card in cards:
-            wish_part = f", ♡{card['wishes']}" if card.get('wishes') is not None else ''
-            parts.append(f"#{card['index'] + 1} {card['name']} [{card['series']}] (#{card['print']}{wish_part})")
+            series_part = f" [{card['series']}]" if card.get('series') else ''
+            stats = Coordinator._format_card_stats(card)
+            stats_part = f' ({stats})' if stats else ''
+            parts.append(f"#{card['index'] + 1} {card['name']}{series_part}{stats_part}")
         return ', '.join(parts)
 
     def _available_grab_accounts(self, dropper):
@@ -433,49 +666,44 @@ class Coordinator:
             key=lambda client: (-client.drop_ready_at, client.grab_ready_at),
         )
 
-    async def _process_drop_locked(self, message, dropper, card_count):
-        drop_started = time.monotonic()
-        deadline = drop_started + DROP_GRAB_CUTOFF
-        target_logger = dropper.logger if dropper and dropper.logger else logger
-
+    async def _collect_ocr_cards(self, message, dropper, card_count, deadline, target_logger, filter_config):
         try:
             data = await ocr.fetch_drop_bytes(message.attachments[0].url)
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             target_logger.warning(f'Failed to download drop image: {error}')
-            return
+            return None
         except Exception:
             target_logger.exception('Unexpected error downloading drop image')
-            return
+            return None
 
         if message.id in self._expired_drops or time.monotonic() >= deadline:
-            return
+            return None
         try:
             cards = await asyncio.to_thread(ocr.parse_drop_bytes, data, card_count)
         except Exception:
             target_logger.exception('Drop OCR failed')
-            return
+            return None
 
         if not cards or message.id in self._expired_drops or time.monotonic() >= deadline:
-            return
+            return None
 
         target_logger.debug(f'OCR parsed: {Coordinator._format_cards(cards)}')
 
-        filter_config = self.config.get('filter') or {}
         available_accounts = self._available_grab_accounts(dropper)
         if not available_accounts:
-            return
+            return None
 
-        static_tiers = [ocr.evaluate_static(card, self.card_rules, filter_config) for card in cards]
-        static_matches = sum(1 for tier in static_tiers if tier is not None)
+        rule_tiers = [ocr.match_card_rule(card, self.card_rules) for card in cards]
+        rule_matches = sum(1 for tier in rule_tiers if tier is not None)
         min_wishlist = int(filter_config.get('wishlist', 0) or 0)
         needs_lookup = min_wishlist > 0 and (
-            (dropper is not None and static_matches == 0)
-            or (dropper is None and static_matches < len(available_accounts))
+            (dropper is not None and rule_matches == 0)
+            or (dropper is None and rule_matches < len(available_accounts))
         )
 
         if needs_lookup:
-            for card, static_tier in zip(cards, static_tiers):
-                if static_tier is not None or message.id in self._expired_drops:
+            for card, rule_tier in zip(cards, rule_tiers):
+                if rule_tier is not None or message.id in self._expired_drops:
                     continue
                 if not card.get('name') or card['name'] == f"Card {card['index'] + 1}":
                     continue
@@ -483,15 +711,37 @@ class Coordinator:
                 if time_left <= DROP_MIN_LOOKUP_TIME_LEFT:
                     target_logger.warning(f'Near grab cutoff ({format_duration(time_left)} left), skipping remaining lookups')
                     break
-                wishes = await self._lookup_wishes(message.channel.id, card['name'], card.get('series'), deadline, message.id)
-                card['wishes'] = wishes
+                card['wishes'] = await self._lookup_wishes(message.channel.id, card['name'], card.get('series'), deadline, message.id)
 
-        if message.id in self._expired_drops:
+        return cards
+
+    async def _process_drop_locked(self, message, dropper, card_count):
+        drop_started = time.monotonic()
+        deadline = drop_started + DROP_GRAB_CUTOFF
+        target_logger = dropper.logger if dropper and dropper.logger else logger
+        filter_config = self.config.get('filter') or {}
+        label = 'Drop' if dropper is not None else 'Server drop'
+
+        if bool(filter_config.get('bot', True)):
+            cards = await self._wait_drop_analysis(message.id, card_count, deadline)
+            if not cards:
+                if message.id not in self._expired_drops:
+                    if dropper is not None:
+                        target_logger.warning('No analyzer bot reply received, drop skipped')
+                    else:
+                        target_logger.debug('No analyzer bot reply for server drop')
+                return
+            target_logger.debug(f'Bot analysis parsed: {Coordinator._format_cards(cards)}')
+        else:
+            cards = await self._collect_ocr_cards(message, dropper, card_count, deadline, target_logger, filter_config)
+            if not cards:
+                return
+
+        if message.id in self._expired_drops or time.monotonic() >= deadline:
             return
 
         selected = ocr.select_cards(cards, self.card_rules, filter_config)
         summary = Coordinator._format_cards(cards)
-        label = 'Drop' if dropper is not None else 'Server drop'
 
         if not selected:
             target_logger.info(f'{label} skipped (below filter): {summary}')
@@ -508,9 +758,10 @@ class Coordinator:
 
         if dropper is not None:
             chosen = assignments[0][0]
-            wish_note = f", ♡{chosen['wishes']}" if chosen.get('wishes') is not None else ''
+            stats = Coordinator._format_card_stats(chosen)
+            detail = f"{stats}, {chosen['reason']}" if stats else chosen['reason']
             target_logger.info(
-                f"Drop matched #{chosen['index'] + 1} {chosen['name']} (#{chosen['print']}{wish_note}, {chosen['reason']}): {summary}"
+                f"Drop matched #{chosen['index'] + 1} {chosen['name']} ({detail}): {summary}"
             )
         else:
             picked = ', '.join(
@@ -776,7 +1027,9 @@ class Coordinator:
             if selected_button is not None:
                 try:
                     await selected_button.click()
-                    client.logger.debug(f"Clicked grab #{index + 1}: {card['name']} (#{card['print']})")
+                    stats = Coordinator._format_card_stats(card)
+                    stats_suffix = f' ({stats})' if stats else ''
+                    client.logger.debug(f"Clicked grab #{index + 1}: {card['name']}{stats_suffix}")
                 except discord.HTTPException as error:
                     client.logger.warning(f'Failed to click grab button (HTTP {error.status})')
                 return
@@ -803,6 +1056,8 @@ class Coordinator:
         reaction_emoji = matched_reaction.emoji if matched_reaction is not None else emoji
         try:
             await target.add_reaction(reaction_emoji)
-            client.logger.debug(f"Reacted grab #{index + 1}: {card['name']} (#{card['print']})")
+            stats = Coordinator._format_card_stats(card)
+            stats_suffix = f' ({stats})' if stats else ''
+            client.logger.debug(f"Reacted grab #{index + 1}: {card['name']}{stats_suffix}")
         except discord.HTTPException as error:
             client.logger.warning(f'Failed to react to card drop (HTTP {error.status})')

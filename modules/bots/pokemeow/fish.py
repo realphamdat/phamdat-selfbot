@@ -72,6 +72,13 @@ class Fish:
             if not client.can_run() or client.fish_disabled or time.time() < client.cooldown_fish or not client.current_channel:
                 return
 
+            if client.pending_balls:
+                missing = list(client.pending_balls)
+                client.pending_balls.clear()
+                await Shop.check_and_buy(client, extra_missing=missing)
+                if not client.can_run():
+                    return
+
             channel = client.current_channel
             await client.send_command(channel, f'{client.prefix}f')
             client.cooldown_fish = Fish._next_cooldown(client)
@@ -183,12 +190,15 @@ class Fish:
                 rarity = 'custom'
                 desired_ball = override
             else:
-                if is_golden:
+                footer_rarity = parse_rarity(footer)
+                if is_golden or footer_rarity == 'golden':
                     rarity = 'golden'
+                elif footer_rarity in ('shiny_full_odds', 'shiny_event', 'shiny'):
+                    rarity = footer_rarity
                 elif is_shiny:
                     rarity = 'shiny'
                 else:
-                    rarity = fishes.get(normalized) or parse_rarity(footer)
+                    rarity = fishes.get(normalized) or footer_rarity
                 desired_ball = client.config['rarity']['fish'].get(rarity, 'pokeball')
 
             chosen_ball, ball_button, missing_desired = select_ball_button(spawn_message, desired_ball)
@@ -197,8 +207,8 @@ class Fish:
             if ball_button is None:
                 target_name = name or 'Pokemon'
                 client.logger.warning(f'No usable ball button for fish {target_name} ({rarity})')
-                await Shop.check_and_buy(client, spawn_message, extra_missing=extra_missing or ['pokeball'], out_of_balls=True, encounter_active=True)
-                client.cooldown_fish = Fish._next_cooldown(client)
+                client.pending_balls.update(item for item in (extra_missing or ('pokeball',)) if item in ('pokeball', 'greatball', 'ultraball', 'diveball', 'masterball'))
+                client.cooldown_fish = max(Fish._next_cooldown(client), time.time() + 25)
                 return
 
             result_waiter = asyncio.create_task(client.wait_for(

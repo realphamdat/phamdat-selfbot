@@ -49,6 +49,7 @@ class PokeMeowClient(discord.Client):
         self.cooldown_hunt = 0
         self.cooldown_fish = 0
         self.broke_balls = {}
+        self.pending_balls = set()
         self._recent_command_ids = collections.deque(maxlen=50)
 
         self._action_lock = asyncio.Lock()

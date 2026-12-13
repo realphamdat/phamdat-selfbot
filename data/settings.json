@@ -1,5 +1,6 @@
 {
     "captcha_solver": {
+        "auto_open": false,
         "captchasonic": [],
         "nonecap": [],
         "yescaptcha": []

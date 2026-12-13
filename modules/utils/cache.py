@@ -1,8 +1,8 @@
-import time
 import random
 import threading
+import time
 
-from modules.utils import ws
+from modules.utils import solver, ws
 from modules.utils.data_store import read_json, write_json
 from modules.utils.webhook import DiscordWebhook
 
@@ -26,7 +26,7 @@ def _now(offset=0):
 def all(bot=None):
     with _lock:
         captchas = _load()['captchas'].values()
-        return [c for c in captchas if not bot or c.get('bot') == bot]
+        return [item for item in captchas if not bot or item.get('bot') == bot]
 
 
 def count(bot=None):
@@ -105,6 +105,7 @@ async def notify(client, captcha_type, message_url, data, expires_in=None):
         'wrong_answers': [],
     }
     add(client.bot_name, user.id, payload)
+    ws.emit('captcha_config', {'auto_open': solver.is_auto_open()})
     ws.emit('captcha_new', payload)
     ws.emit('captcha_count', {'count': count()})
     ws.emit('notification', {'title': f'Captcha [{client.bot_name}] - {user.display_name}', 'body': f'{captcha_type} captcha detected!', 'tag': f'captcha-{user.id}'})

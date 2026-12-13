@@ -29,9 +29,13 @@ def read_accounts():
 
 
 def vote_account(token, bot_id, index, total):
-    if topgg.vote(bot_id, token):
-        logger.info(f'Voted for bot {bot_id} ({index}/{total}, next in 12h)')
-        return 12 * 3600
+    outcome, cooldown = topgg.vote(bot_id, token)
+    if outcome == 'voted':
+        logger.info(f'Voted for bot {bot_id} ({index}/{total}, next in {format_duration(cooldown)})')
+        return cooldown
+    if outcome == 'already':
+        logger.info(f'Already voted for bot {bot_id} ({index}/{total}, next in {format_duration(cooldown)})')
+        return cooldown
     wait = random.randint(RETRY_MIN, RETRY_MAX)
     logger.warning(f'Vote failed for bot {bot_id} ({index}/{total}), retry in {format_duration(wait)}')
     return wait

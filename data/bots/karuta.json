@@ -12,7 +12,8 @@
     },
 
     "filter": {
-        "print": 100,
-        "wishlist": 50
+        "bot": false,
+        "wishlist": 50,
+        "print": 100
     }
 }

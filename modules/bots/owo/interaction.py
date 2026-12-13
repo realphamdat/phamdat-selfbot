@@ -92,9 +92,9 @@ class Interaction:
         try:
             await sender.wait_for(
                 'message',
-                check=lambda m: (
-                    sender.is_owo_message(m, in_channel=True)
-                    and sender.message_contains(m.content, any_of=['You need to wait', 'You got a cookie'])
+                check=lambda message: (
+                    sender.is_owo_message(message, in_channel=True)
+                    and sender.message_contains(message.content, any_of=['You need to wait', 'You got a cookie'])
                 ),
                 timeout=5,
             )
@@ -148,10 +148,10 @@ class Interaction:
                     target = self._queue['action'].popleft()
                     self._current['action'] = target
                 if target is not None:
-                    senders = [c for c in self._clients if c.quest_flags.get('action_someone') and c.can_run()]
-                    senders = senders or [c for c in self._clients if c is not target and c.can_run()]
+                    senders = [client for client in self._clients if client.quest_flags.get('action_someone') and client.can_run()]
+                    senders = senders or [client for client in self._clients if client is not target and client.can_run()]
                 else:
-                    senders = [c for c in self._clients if c.quest_flags.get('action_someone') and c.can_run()]
+                    senders = [client for client in self._clients if client.quest_flags.get('action_someone') and client.can_run()]
                 if not senders:
                     await asyncio.sleep(5)
                     continue
@@ -175,14 +175,14 @@ class Interaction:
     async def _worker_cookie(self):
         try:
             while True:
-                senders = [c for c in self._clients if c.can_run() and time.time() >= c.cookie_cooldown]
-                pending = [c for c in self._clients if self._needs(c, 'cookie')]
-                unfetched = [c for c in self._clients if c.config['quest'] and not c.quest_fetched]
-                checklist = any(c.cookie_available for c in self._clients)
+                senders = [client for client in self._clients if client.can_run() and time.time() >= client.cookie_cooldown]
+                pending = [client for client in self._clients if self._needs(client, 'cookie')]
+                unfetched = [client for client in self._clients if client.config['quest'] and not client.quest_fetched]
+                checklist = any(client.cookie_available for client in self._clients)
                 if pending or (checklist and not unfetched):
                     if not senders:
-                        client = next((c for c in self._clients if c is not None), None)
-                        wait = Daily.reset_time(client.reset_at if client else 0)
+                        first_client = next((client for client in self._clients if client is not None), None)
+                        wait = Daily.reset_time(first_client.reset_at if first_client else 0)
                         await asyncio.sleep(wait)
                         continue
                     for sender in list(senders):
@@ -190,10 +190,10 @@ class Interaction:
                             continue
                         if not sender.current_channel:
                             continue
-                        helpers = [c for c in pending if c is not sender]
+                        helpers = [client for client in pending if client is not sender]
                         if not sender.cookie_available and not helpers:
                             continue
-                        partners = helpers or [c for c in self._clients if c is not sender and c.can_run()]
+                        partners = helpers or [client for client in self._clients if client is not sender and client.can_run()]
                         if partners:
                             recipient_id = random.choice(partners).user.id
                         elif sender.owo_bot:

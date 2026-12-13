@@ -163,7 +163,7 @@ class Captcha:
 
                 if not token:
                     if not solver.has_keys():
-                        client.logger.error('All captcha solver keys failed, waiting for web solve')
+                        client.logger.warning('No active captcha solver keys available, waiting for web solve')
                         return
                     if attempt < MAX_HCAPTCHA_ATTEMPTS:
                         await asyncio.sleep(3 * attempt)

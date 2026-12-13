@@ -11,9 +11,13 @@ class Vote:
         if not client.can_run():
             return
         client.logger.debug('Voting on top.gg')
-        if await asyncio.to_thread(topgg.vote, client.BOT_ID, client.token):
-            client.logger.info('Voted on top.gg (next in 12h)')
-            await asyncio.sleep(12 * 3600)
+        outcome, cooldown = await asyncio.to_thread(topgg.vote, client.BOT_ID, client.token)
+        if outcome == 'voted':
+            client.logger.info(f'Voted on top.gg (next in {format_duration(cooldown)})')
+            await asyncio.sleep(cooldown)
+        elif outcome == 'already':
+            client.logger.info(f'Already voted on top.gg (next in {format_duration(cooldown)})')
+            await asyncio.sleep(cooldown)
         else:
             wait = random.randint(600, 1200)
             client.logger.warning(f'Top.gg vote failed, retry in {format_duration(wait)}')

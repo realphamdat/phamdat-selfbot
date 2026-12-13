@@ -20,6 +20,10 @@ coordinator = None
 _loaded_state = None
 
 
+def _uses_ocr(config):
+    return bool(config.get('grab') and not (config.get('filter') or {}).get('bot', True))
+
+
 def _load_config_and_tokens():
     raw_config = read_json('data/bots/karuta.json', {}) or {}
     config = deep_merge(KARUTA_DEFAULT_CONFIG, raw_config if isinstance(raw_config, dict) else {})
@@ -69,8 +73,10 @@ async def start_accounts():
         logger.debug('No accounts configured')
         return
 
-    if config.get('grab'):
+    if _uses_ocr(config):
         threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
+    else:
+        ocr.release_reader()
 
     total = len(tokens)
     logger.info(f'Connecting {total} account(s)')
@@ -105,7 +111,7 @@ def start_macro():
     config, _ = _load_config_and_tokens()
     if coordinator:
         coordinator.reload_filters(config)
-    if not config.get('grab'):
+    if not _uses_ocr(config):
         ocr.release_reader()
     elif clients and not ocr.is_ready():
         threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
@@ -181,7 +187,7 @@ async def reload_accounts():
             return
         if coordinator:
             coordinator.reload_filters(config)
-        if not config.get('grab'):
+        if not _uses_ocr(config):
             ocr.release_reader()
         elif clients and not ocr.is_ready():
             threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()

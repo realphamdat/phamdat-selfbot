@@ -1,16 +1,19 @@
 import asyncio
 import importlib
+import time
 
 import aiohttp
 
 from modules.utils.data_store import read_json
-from modules.utils.logger import get_logger
+from modules.utils.logger import format_duration, get_logger
 
 logger = get_logger('solver')
 
+KEY_COOLDOWNS = (300, 900, 1800)
+
 _providers = {}
 _unknown_providers = set()
-_dead_keys = set()
+_key_state = {}
 _last_config = None
 
 
@@ -28,9 +31,19 @@ async def read_response(response):
     return data if isinstance(data, dict) else {}
 
 
+def is_auto_open():
+    config = (read_json('data/settings.json', {}) or {}).get('captcha_solver')
+    return bool(config.get('auto_open')) if isinstance(config, dict) else False
+
+
+def _is_key_ready(provider, api_key):
+    state = _key_state.get((provider, api_key))
+    return state is None or time.monotonic() >= state[1]
+
+
 def has_keys():
     return any(
-        (provider, key) not in _dead_keys
+        _is_key_ready(provider, key)
         for provider, keys in _load_entries()
         for key in keys
     )
@@ -50,18 +63,21 @@ async def solve_hcaptcha(page_url, sitekey):
                 continue
 
             for index, api_key in enumerate(keys, 1):
-                if (provider, api_key) in _dead_keys:
+                if not _is_key_ready(provider, api_key):
                     continue
 
                 logger.debug(f'Requesting {provider} token (key #{index}/{len(keys)})')
                 try:
                     token = await handler(session, api_key, page_url, sitekey)
                     if token:
+                        _key_state.pop((provider, api_key), None)
                         return provider, str(token)
                 except SolverError as error:
                     if error.fatal:
-                        _dead_keys.add((provider, api_key))
-                        logger.warning(f'{provider} key #{index} disabled: {error}')
+                        strikes = _key_state.get((provider, api_key), (0, 0.0))[0] + 1
+                        cooldown = KEY_COOLDOWNS[min(strikes - 1, len(KEY_COOLDOWNS) - 1)]
+                        _key_state[(provider, api_key)] = (strikes, time.monotonic() + cooldown)
+                        logger.warning(f'{provider} key #{index} paused for {format_duration(cooldown)}: {error}')
                     else:
                         logger.warning(f'{provider} key #{index} failed: {error}')
                 except (aiohttp.ClientError, asyncio.TimeoutError) as error:
@@ -78,7 +94,7 @@ def _load_entries():
 
     if config != _last_config:
         _last_config = config
-        _dead_keys.clear()
+        _key_state.clear()
         _unknown_providers.clear()
 
     entries = []

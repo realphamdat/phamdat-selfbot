@@ -124,6 +124,22 @@
         }
         .modal-body { font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 20px; }
         .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+        .solve-modal { max-width: 500px; }
+        .solve-img {
+            width: 100%; border-radius: var(--radius-sm);
+            margin-bottom: 12px; background: var(--bg-tertiary);
+        }
+        .solve-input {
+            width: 100%; padding: 10px 14px;
+            background: var(--bg-tertiary); border: 1px solid var(--border);
+            border-radius: var(--radius-sm); color: var(--text-primary);
+            font-family: var(--font); font-size: 14px; outline: none;
+            transition: border-color var(--transition);
+        }
+        .solve-input:focus { border-color: var(--accent); }
+        .solve-input::placeholder { color: var(--text-muted); }
+        .solve-section { margin-bottom: 12px; }
+        .solve-section:last-child { margin-bottom: 0; }
         .btn {
             padding: 8px 16px; border-radius: var(--radius-sm);
             font-family: var(--font); font-size: 12px; font-weight: 500;
@@ -190,7 +206,6 @@
 </head>
 <body>
 
-<!-- Hamburger (mobile) -->
 <button class="hamburger" id="hamburger" onclick="toggleSidebar()" aria-label="Toggle sidebar" aria-expanded="false">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4 7h16"/>
@@ -199,10 +214,8 @@
     </svg>
 </button>
 
-<!-- Sidebar Overlay (mobile) -->
 <div class="sidebar-overlay" id="sidebarOverlay" onclick="toggleSidebar()"></div>
 
-<!-- Sidebar -->
 <nav class="sidebar" id="sidebar">
     <div class="sidebar-logo">
         <img src="/assets/logo.png" alt="Logo" onerror="this.style.display='none'">
@@ -235,7 +248,7 @@
             </svg>
             Data
         </a>
-        <a href="https://github.com/realphamdat/phamdat-selfbot" class="nav-item {% if request.path == '/about' %}active{% endif %}" target="_blank">
+        <a href="https://github.com/realphamdat/phamdat-selfbot" class="nav-item" target="_blank">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/>
                 <path d="M5 20a7 7 0 0 1 14 0"/>
@@ -252,17 +265,14 @@
     </div>
 </nav>
 
-<!-- Main -->
 <div class="main">
     <div class="main-content" id="mainContent">
         {% block content %}{% endblock %}
     </div>
 </div>
 
-<!-- Toast Container -->
 <div class="toast-container" id="toastContainer"></div>
 
-<!-- Confirm Modal -->
 <div class="modal-overlay" id="confirmModal">
     <div class="modal">
         <div class="modal-title" id="confirmTitle"></div>
@@ -274,9 +284,287 @@
     </div>
 </div>
 
+<div class="modal-overlay" id="solveModal">
+    <div class="modal solve-modal">
+        <div class="modal-title" id="solveTitle"></div>
+        <div class="modal-body">
+            <img class="solve-img solve-section hidden" id="solveImg" alt="">
+            <div class="solve-section hidden" id="solveInputWrap">
+                <input class="solve-input" id="solveInput" placeholder="Enter answer..." autocomplete="off">
+            </div>
+            <div class="solve-section text-center hidden" id="widgetWrap">
+                <div id="captcha-container"></div>
+            </div>
+        </div>
+        <div class="modal-actions">
+            <button class="btn" onclick="closeSolve(true)">Cancel</button>
+            <button class="btn btn-primary" id="solveSendBtn" onclick="submitSolve()">Send</button>
+        </div>
+    </div>
+</div>
+
 <script>
     const socket = io();
     const baseTitle = document.title;
+
+    let captchas = [];
+    let currentSolve = null;
+    let captchaAutoOpen = {{ 'true' if captcha_auto_open else 'false' }};
+    let verifyingSolve = false;
+    let verifyTimer = null;
+    let confirmCallback = null;
+    const dismissedCaptchas = new Set();
+
+    const solveSendButton = document.getElementById('solveSendBtn');
+
+    const widgetManager = {
+        activeWidgetId: null,
+
+        async render(sitekey, containerId, callback) {
+            this.clear();
+            await this.loadScript('https://hcaptcha.com/1/api.js?render=explicit');
+            this.activeWidgetId = hcaptcha.render(containerId, { sitekey, callback });
+        },
+
+        clear() {
+            if (this.activeWidgetId !== null) {
+                try { hcaptcha.reset(this.activeWidgetId); } catch (error) {}
+                document.getElementById('captcha-container').innerHTML = '';
+                this.activeWidgetId = null;
+            }
+        },
+
+        loadScript(url) {
+            const cleanUrl = url.split('?')[0];
+            if (document.querySelector(`script[src^="${cleanUrl}"]`)) return Promise.resolve();
+            return new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = url;
+                script.async = true;
+                script.defer = true;
+                script.onload = () => setTimeout(resolve, 300);
+                script.onerror = reject;
+                document.head.appendChild(script);
+            });
+        }
+    };
+
+    function playNotification() {
+        new Audio('/assets/notification.mp3').play().catch(() => {});
+    }
+
+    function escapeHtml(value) {
+        const element = document.createElement('div');
+        element.textContent = value ?? '';
+        return element.innerHTML;
+    }
+
+    function toggleSidebar() {
+        const sidebar = document.getElementById('sidebar');
+        const overlay = document.getElementById('sidebarOverlay');
+        const hamburger = document.getElementById('hamburger');
+        const isOpen = sidebar.classList.toggle('open');
+        overlay.classList.toggle('visible', isOpen);
+        hamburger.classList.toggle('open', isOpen);
+        hamburger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
+
+    function showToast(message, type = 'success') {
+        const container = document.getElementById('toastContainer');
+        const toast = document.createElement('div');
+        toast.className = `toast ${type}`;
+        toast.innerHTML = `<span class="toast-dot"></span>${message}`;
+        container.appendChild(toast);
+        setTimeout(() => { toast.style.opacity = '0'; toast.style.transition = 'opacity 0.3s'; }, 2500);
+        setTimeout(() => toast.remove(), 2800);
+    }
+
+    function showConfirm(title, body, onConfirm) {
+        document.getElementById('confirmTitle').textContent = title;
+        document.getElementById('confirmBody').textContent = body;
+        document.getElementById('confirmModal').classList.add('visible');
+        confirmCallback = onConfirm;
+    }
+
+    function closeConfirm() {
+        document.getElementById('confirmModal').classList.remove('visible');
+        confirmCallback = null;
+    }
+
+    document.getElementById('confirmOk').onclick = () => {
+        if (confirmCallback) confirmCallback();
+        closeConfirm();
+    };
+
+    async function api(url, method = 'GET', body = null) {
+        const options = { method, headers: { 'Content-Type': 'application/json' } };
+        if (body) options.body = JSON.stringify(body);
+        const response = await fetch(url, options);
+        return response.json();
+    }
+
+    function getCaptchaPriority(captcha) {
+        if (!captcha.expires_at) return 'safe';
+        return new Date(captcha.expires_at) - Date.now() <= 0 ? 'danger' : 'warning';
+    }
+
+    function getCaptchaPriorityWeight(captcha) {
+        const priority = getCaptchaPriority(captcha);
+        return priority === 'danger' ? 0 : priority === 'warning' ? 1 : 2;
+    }
+
+    function sortCaptchas() {
+        captchas.sort((left, right) => {
+            const diff = getCaptchaPriorityWeight(left) - getCaptchaPriorityWeight(right);
+            if (diff !== 0) return diff;
+            return new Date(left.created_at || 0) - new Date(right.created_at || 0);
+        });
+    }
+
+    function notifyCaptchasChanged() {
+        if (typeof window.onCaptchasChanged === 'function') {
+            window.onCaptchasChanged();
+        }
+    }
+
+    function maybeAutoOpen() {
+        if (!captchaAutoOpen || currentSolve) return;
+        sortCaptchas();
+        const next = captchas.find(item => (item.status || 'pending') === 'pending' && !dismissedCaptchas.has(item.id));
+        if (next) openSolve(next.id);
+    }
+
+    async function loadCaptchas() {
+        try {
+            captchas = await api('/api/captcha/list');
+        } catch (error) {
+            return;
+        }
+        sortCaptchas();
+        if (currentSolve) {
+            const updated = captchas.find(item => item.id === currentSolve.id);
+            if (updated) {
+                currentSolve = updated;
+            } else {
+                closeSolve();
+            }
+        }
+        notifyCaptchasChanged();
+        maybeAutoOpen();
+    }
+
+    function openSolve(id) {
+        const captcha = captchas.find(item => item.id === id);
+        if (!captcha) return;
+        dismissedCaptchas.delete(id);
+        currentSolve = captcha;
+
+        document.getElementById('solveTitle').textContent = `${captcha.display_name} — ${captcha.type}`;
+
+        const image = document.getElementById('solveImg');
+        const inputWrap = document.getElementById('solveInputWrap');
+        const input = document.getElementById('solveInput');
+        const widgetWrap = document.getElementById('widgetWrap');
+
+        image.classList.add('hidden');
+        inputWrap.classList.add('hidden');
+        widgetWrap.classList.add('hidden');
+        solveSendButton.classList.remove('hidden');
+        solveSendButton.disabled = false;
+        solveSendButton.textContent = 'Send';
+        widgetManager.clear();
+
+        const data = captcha.data || {};
+        const renderType = data.render_type;
+
+        if (renderType === 'image_input') {
+            if (data.image_url) {
+                image.src = data.image_url;
+                image.classList.remove('hidden');
+            }
+            inputWrap.classList.remove('hidden');
+            input.placeholder = data.length && data.length !== '?' ? `Enter ${data.length}-letter answer...` : 'Enter answer...';
+            input.value = '';
+            setTimeout(() => input.focus(), 100);
+        } else if (renderType === 'widget') {
+            widgetWrap.classList.remove('hidden');
+            solveSendButton.classList.add('hidden');
+            widgetManager.render(data.sitekey, 'captcha-container', token => {
+                submitSolve(token);
+            });
+        }
+
+        document.getElementById('solveModal').classList.add('visible');
+    }
+
+    function closeSolve(dismiss = false) {
+        if (dismiss && currentSolve) {
+            dismissedCaptchas.add(currentSolve.id);
+        }
+        verifyingSolve = false;
+        if (verifyTimer) {
+            clearTimeout(verifyTimer);
+            verifyTimer = null;
+        }
+        solveSendButton.disabled = false;
+        solveSendButton.textContent = 'Send';
+        document.getElementById('solveModal').classList.remove('visible');
+        widgetManager.clear();
+        currentSolve = null;
+        if (!dismiss) {
+            maybeAutoOpen();
+        }
+    }
+
+    async function submitSolve(widgetToken = null) {
+        if (!currentSolve) return;
+
+        let answer = null;
+        const data = currentSolve.data || {};
+        const renderType = data.render_type;
+
+        if (renderType === 'widget') {
+            answer = widgetToken;
+            if (!answer) return;
+        } else if (renderType === 'image_input') {
+            answer = document.getElementById('solveInput').value.trim();
+            if (!answer) {
+                showToast('Enter an answer', 'error');
+                return;
+            }
+        }
+
+        const response = await api('/api/captcha/solve', 'POST', {
+            id: currentSolve.id,
+            bot: currentSolve.bot,
+            answer,
+        });
+        if (response.ok) {
+            verifyingSolve = true;
+            solveSendButton.textContent = 'Verifying...';
+            solveSendButton.disabled = true;
+            verifyTimer = setTimeout(() => {
+                if (verifyingSolve) {
+                    showToast('Bot offline - answer saved for later', 'warning');
+                    closeSolve(true);
+                }
+            }, 30000);
+        } else {
+            if (renderType === 'widget') {
+                widgetManager.clear();
+                widgetManager.render(data.sitekey, 'captcha-container', token => {
+                    submitSolve(token);
+                });
+            }
+            showToast(response.error || 'Failed', 'error');
+        }
+    }
+
+    document.getElementById('solveInput').addEventListener('keydown', event => {
+        if (event.key === 'Enter') submitSolve();
+    });
+
+    socket.on('connect', loadCaptchas);
 
     socket.on('captcha_count', data => {
         const badge = document.getElementById('captchaBadge');
@@ -287,62 +575,81 @@
         document.title = data.count ? `(${data.count}) ${baseTitle}` : baseTitle;
     });
 
-    socket.on('captcha_new', () => {
-        showToast('New captcha detected', 'warning');
+    socket.on('captcha_config', data => {
+        const enabled = Boolean(data && data.auto_open);
+        const becameEnabled = enabled && !captchaAutoOpen;
+        captchaAutoOpen = enabled;
+        if (becameEnabled) {
+            dismissedCaptchas.clear();
+            maybeAutoOpen();
+        }
     });
-    socket.on('notification', data => {
+
+    socket.on('captcha_new', captcha => {
+        showToast('New captcha detected', 'warning');
+        if (captcha && captcha.id) {
+            dismissedCaptchas.delete(captcha.id);
+            captchas = captchas.filter(item => item.id !== captcha.id);
+            captchas.push(captcha);
+            sortCaptchas();
+            notifyCaptchasChanged();
+            maybeAutoOpen();
+        } else {
+            loadCaptchas();
+        }
+    });
+
+    socket.on('captcha_update', async data => {
+        if (data && data.id && (data.action === 'solved' || data.action === 'deleted')) {
+            dismissedCaptchas.delete(data.id);
+        }
+        if (currentSolve && data && data.id === currentSolve.id) {
+            if (data.image_url && currentSolve.data) {
+                currentSolve.data.image_url = data.image_url;
+                const image = document.getElementById('solveImg');
+                image.src = data.image_url;
+                image.classList.remove('hidden');
+            }
+            if (data.action === 'solved' || data.action === 'deleted') {
+                closeSolve();
+                if (data.action === 'solved') showToast('Captcha solved!', 'success');
+            } else if (data.action === 'wrong') {
+                if (verifyTimer) {
+                    clearTimeout(verifyTimer);
+                    verifyTimer = null;
+                }
+                const wasVerifying = verifyingSolve;
+                verifyingSolve = false;
+                solveSendButton.disabled = false;
+                const renderType = (currentSolve.data || {}).render_type;
+                if (renderType === 'widget') {
+                    widgetManager.clear();
+                    widgetManager.render(currentSolve.data.sitekey, 'captcha-container', token => {
+                        submitSolve(token);
+                    });
+                } else {
+                    solveSendButton.textContent = 'Send';
+                    if (wasVerifying) {
+                        const input = document.getElementById('solveInput');
+                        input.value = '';
+                        input.focus();
+                    }
+                }
+                if (wasVerifying) showToast('Wrong answer, try again', 'error');
+            } else if (data.action === 'failed') {
+                const wasVerifying = verifyingSolve;
+                closeSolve();
+                if (wasVerifying) showToast('Verification failed, please try again', 'error');
+            }
+        }
+        await loadCaptchas();
+    });
+
+    socket.on('notification', () => {
         playNotification();
     });
-    function playNotification() {
-        new Audio('/assets/notification.mp3').play().catch(() => {});
-    }
-    function escapeHtml(s) {
-        const d = document.createElement('div');
-        d.textContent = s ?? '';
-        return d.innerHTML;
-    }
-    function toggleSidebar() {
-        const sidebar = document.getElementById('sidebar');
-        const overlay = document.getElementById('sidebarOverlay');
-        const hamburger = document.getElementById('hamburger');
-        const isOpen = sidebar.classList.toggle('open');
-        overlay.classList.toggle('visible', isOpen);
-        hamburger.classList.toggle('open', isOpen);
-        hamburger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    }
-    function showToast(msg, type = 'success') {
-        const container = document.getElementById('toastContainer');
-        const toast = document.createElement('div');
-        toast.className = `toast ${type}`;
-        toast.innerHTML = `<span class="toast-dot"></span>${msg}`;
-        container.appendChild(toast);
-        setTimeout(() => { toast.style.opacity = '0'; toast.style.transition = 'opacity 0.3s'; }, 2500);
-        setTimeout(() => toast.remove(), 2800);
-    }
-    let _confirmCb = null;
 
-    function showConfirm(title, body, onConfirm) {
-        document.getElementById('confirmTitle').textContent = title;
-        document.getElementById('confirmBody').textContent = body;
-        document.getElementById('confirmModal').classList.add('visible');
-        _confirmCb = onConfirm;
-    }
-
-    function closeConfirm() {
-        document.getElementById('confirmModal').classList.remove('visible');
-        _confirmCb = null;
-    }
-
-    document.getElementById('confirmOk').onclick = () => {
-        if (_confirmCb) _confirmCb();
-        closeConfirm();
-    };
-    async function api(url, method = 'GET', body = null) {
-        const opts = { method, headers: { 'Content-Type': 'application/json' } };
-        if (body) opts.body = JSON.stringify(body);
-        const res = await fetch(url, opts);
-        return res.json();
-    }
+    loadCaptchas();
 </script>
 
 {% block extra_js %}{% endblock %}

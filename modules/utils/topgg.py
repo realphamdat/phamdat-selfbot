@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import threading
 import time
@@ -8,12 +9,39 @@ from curl_cffi import requests as curl
 from DrissionPage import ChromiumOptions, ChromiumPage
 
 from modules.utils import http
-from modules.utils.logger import get_logger
+from modules.utils.logger import format_duration, get_logger
 
 logger = get_logger('top.gg')
 
+DEFAULT_COOLDOWN = 12 * 3600
+COOLDOWN_BUFFER = 5
+
 _lock = threading.Lock()
 _stop = threading.Event()
+
+COOLDOWN_SCRIPT = '''
+const now = Date.now();
+for (const element of document.querySelectorAll('section, div, h2, p')) {
+    const key = Object.keys(element).find(name => name.startsWith('__reactFiber$'));
+    if (!key) continue;
+    for (let fiber = element[key], depth = 0; fiber && depth < 12; depth++, fiber = fiber.return) {
+        const state = fiber.memoizedProps && fiber.memoizedProps.state;
+        if (state && state.type === 'cooldown' && typeof state.value === 'number' && state.value > now) {
+            return Math.ceil((state.value - now) / 1000);
+        }
+        for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+            const current = hook.memoizedState && hook.memoizedState.current;
+            const voteStatus = current && current.state && current.state.data
+                && current.state.data.entity && current.state.data.entity.voteStatus;
+            if (voteStatus && voteStatus.timeUntilNextVote) {
+                const target = new Date(voteStatus.timeUntilNextVote).getTime();
+                if (target > now) return Math.ceil((target - now) / 1000);
+            }
+        }
+    }
+}
+return 0;
+'''
 
 BROWSERS = [
     ('chrome-win64', 'chrome.exe'),
@@ -37,11 +65,12 @@ def clear_stop():
 
 
 def find_browser():
-    base = os.path.dirname(os.path.abspath(sys.argv[0]))
-    for folder, binary in BROWSERS:
-        path = os.path.join(base, folder, binary)
-        if os.path.isfile(path):
-            return path
+    roots = (os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))
+    for root in dict.fromkeys(roots):
+        for folder, binary in BROWSERS:
+            path = os.path.join(root, folder, binary)
+            if os.path.isfile(path):
+                return path
     return None
 
 
@@ -106,7 +135,7 @@ def _vote(bot_id, token):
     path = find_browser()
     if not path:
         logger.error('Chrome for Testing binary not found')
-        return False
+        return None, 0
     logger.debug(f'Starting vote for bot {bot_id}')
 
     vote_url = f'https://top.gg/bot/{bot_id}/vote'
@@ -116,7 +145,7 @@ def _vote(bot_id, token):
     try:
         for attempt in range(1, http.DEFAULT_ATTEMPTS + 1):
             if _stop.is_set():
-                return False
+                return None, 0
             logger.debug(f'Opening login ({attempt}/{http.DEFAULT_ATTEMPTS})')
             page.get(login_url)
             if not page.wait.ele_displayed('xpath://button[contains(., "Login with Discord")]', timeout=25):
@@ -130,20 +159,20 @@ def _vote(bot_id, token):
         auth = page.url
         if 'discord.com/oauth2/authorize' not in auth:
             logger.warning('Failed to reach Discord OAuth page')
-            return False
+            return None, 0
         logger.debug('Discord OAuth page loaded')
 
         location = _authorize_oauth(auth, token)
         if not location:
-            return False
+            return None, 0
         logger.debug('Discord OAuth consent accepted')
 
         if _stop.is_set():
-            return False
+            return None, 0
         page.get(location)
         page.wait.doc_loaded(timeout=20)
         if _stop.is_set():
-            return False
+            return None, 0
         page.get(vote_url)
         page.wait.doc_loaded(timeout=20)
         logger.debug('Vote page loaded')
@@ -151,21 +180,31 @@ def _vote(bot_id, token):
         _dismiss_consent(page)
         button = _wait_vote_ready(page)
         if button == 'already':
-            logger.debug('Already voted within current 12h window')
-            return True
+            cooldown = _resolve_cooldown(page)
+            logger.debug(f'Already voted (remaining {format_duration(cooldown)})')
+            return 'already', cooldown
         if button is None:
             logger.warning('Vote button timed out before becoming ready')
-            return False
+            return None, 0
 
         if not _click_vote(page, button):
             logger.warning('Failed to click vote button')
-            return False
+            return None, 0
         logger.debug('Clicked vote button, awaiting confirmation')
 
-        success = _wait_confirmation(page)
-        logger.debug(f'Vote confirmation result: {success}')
-        time.sleep(1)
-        return success
+        outcome = _wait_confirmation(page)
+        logger.debug(f'Vote confirmation result: {outcome}')
+        if not outcome:
+            return None, 0
+
+        if outcome == 'voted' and not _stop.is_set():
+            try:
+                page.get(vote_url)
+                page.wait.doc_loaded(timeout=15)
+            except Exception:
+                pass
+        cooldown = _resolve_cooldown(page)
+        return outcome, cooldown
     finally:
         try:
             page.quit()
@@ -198,22 +237,75 @@ def _body(page):
         return ''
 
 
+def _parse_cooldown_text(body_text):
+    match = re.search(r'vote again in\s+([^\n.]+)', body_text or '', re.IGNORECASE)
+    segment = match.group(1).lower() if match else (body_text or '').lower()
+    if any(phrase in segment for phrase in ('less than a minute', 'a moment', 'few seconds')):
+        return 60
+
+    clock = re.search(r'\b(\d{1,2}):(\d{2}):(\d{2})\b', segment)
+    if clock:
+        return int(clock.group(1)) * 3600 + int(clock.group(2)) * 60 + int(clock.group(3))
+
+    if match:
+        normalized = re.sub(r'\ban?\s+(hour|minute|second)\b', r'1 \1', segment)
+        total = 0.0
+        for value, unit in re.findall(r'(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b', normalized):
+            amount = float(value)
+            if unit.startswith('h'):
+                total += amount * 3600
+            elif unit.startswith('m'):
+                total += amount * 60
+            else:
+                total += amount
+        if total > 0:
+            return int(total)
+    return 0
+
+
+def _extract_cooldown(page):
+    try:
+        exact = int(page.run_js(COOLDOWN_SCRIPT) or 0)
+        if exact > 0:
+            return exact + COOLDOWN_BUFFER
+    except Exception:
+        pass
+
+    parsed = _parse_cooldown_text(_body(page))
+    if parsed > 0:
+        return parsed + COOLDOWN_BUFFER
+    return 0
+
+
+def _resolve_cooldown(page):
+    for _ in range(6):
+        if _stop.is_set():
+            break
+        cooldown = _extract_cooldown(page)
+        if cooldown > 0:
+            return cooldown
+        time.sleep(0.8)
+    return DEFAULT_COOLDOWN
+
+
 def _wait_vote_ready(page):
     for _ in range(45):
         if _stop.is_set():
             return None
+        body_text = _body(page)
+        if 'already voted' in body_text or 'you can vote again in' in body_text:
+            return 'already'
         try:
             button = page.ele('css:button.button-primary', timeout=1)
         except Exception:
             button = None
         if button is not None:
             try:
-                if button.states.is_enabled:
+                label = (button.text or '').strip().lower()
+                if button.states.is_enabled and 'vote' in label:
                     return button
             except Exception:
                 pass
-        if 'already' in _body(page) or 'vote again' in _body(page):
-            return 'already'
         _dismiss_consent(page)
         time.sleep(1)
     return None
@@ -235,25 +327,19 @@ def _click_vote(page, button):
 def _wait_confirmation(page):
     for _ in range(15):
         if _stop.is_set():
-            return False
+            return None
         time.sleep(1)
         body_text = _body(page)
         if any(keyword in body_text for keyword in ('thanks for voting', 'thank you for voting', 'voted for', 'vote received')):
-            return True
-        try:
-            button = page.ele('css:button.button-primary', timeout=1)
-            if button is not None and not button.states.is_enabled:
-                return True
-        except Exception:
-            pass
-        if 'already' in body_text or 'vote again' in body_text:
-            return False
-    return False
+            return 'voted'
+        if 'already voted' in body_text or 'you can vote again in' in body_text:
+            return 'already'
+    return None
 
 
 def vote(bot_id, token):
     with _lock:
         if _stop.is_set():
             logger.debug('Vote skipped (stop requested)')
-            return False
+            return None, 0
         return _vote(bot_id, token)

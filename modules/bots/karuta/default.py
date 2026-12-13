@@ -12,7 +12,8 @@ KARUTA_DEFAULT_CONFIG = {
     },
 
     'filter': {
-        'print': 100,
+        'bot': True,
         'wishlist': 50,
+        'print': 100,
     },
 }

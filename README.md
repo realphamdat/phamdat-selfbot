@@ -117,7 +117,7 @@ Everything lives in the `data/` folder, split into `data/bots/` and `data/extens
 |--------|------|------|---------|
 | OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
 | PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
-| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, OCR/wishlist filter, grab and daily |
+| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, analyzer-bot/OCR card selection, grab, daily and vote |
 | Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
 | Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
 
@@ -287,7 +287,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 
 **rarity**:
 - `rarity.hunt` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `shiny_event`, `shiny_full_odds`.
-- `rarity.fish` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `golden`.
+- `rarity.fish` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `shiny_event`, `shiny_full_odds`, `golden`.
 
 **buy** - restock count sent to `;shop buy <id> <amount>` when a ball hits `0` (`0` disables buying that ball):
 
@@ -303,7 +303,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 <details>
 <summary><b>Karuta</b> - Bot - <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, read 3-card or 4-card drop images with PaddleOCR, look up wishlist counts via `k!lu` (rotated across ready accounts), and route random server drops to accounts with a free grab.
+Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, evaluate drops via analyzer bot replies (`filter.bot: true`) or local PaddleOCR + `k!lu` (`filter.bot: false`), and route random server drops to accounts with a free grab.
 
 **Files inside `data/bots/karuta/`**
 
@@ -319,14 +319,15 @@ Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!
 | `prefix` | String | `"k!"` | Prefix for Karuta commands |
 | `vote` | Boolean | `true` | Vote Karuta on top.gg for each account |
 | `daily` | Boolean | `true` | Claim `k!daily` and answer the quiz prompt |
-| `grab` | Boolean | `true` | Enable card grabbing and preloaded OCR |
+| `grab` | Boolean | `true` | Enable card grabbing |
 | `channel` | Number | `0` | Channel ID where accounts run Karuta commands and watch drops |
 | `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
 | `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
-| `filter.print` | Number | `100` | Auto-grab cards with print `<=` this number without `k!lu` (`0` disables) |
-| `filter.wishlist` | Number | `50` | Minimum wishlist count (`k!lu`) to grab cards outside `card.txt` and `filter.print` (`0` disables) |
+| `filter.bot` | Boolean | `false` | Read wishlist, character and series from analyzer bot replies (`CardCompanion`, `Queen's Right Leg`, `Karibbit`, ...) instead of running OCR and `k!lu` |
+| `filter.wishlist` | Number | `50` | Minimum wishlist count to grab cards outside `card.txt` (`0` disables) |
+| `filter.print` | Number | `100` | Maximum print number (`<=`) to grab when `filter.bot` is `false` (`0` disables; ignored when `filter.bot` is `true`) |
 
-Cards are ranked by `character | series` in `card.txt` first, `series` in `card.txt` second, `filter.print` third (lowest print first), and `filter.wishlist` fourth (highest wishlist first). Each account grabs only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
+Cards are ranked in priority order: `character | series` in `card.txt` first, `series` in `card.txt` second, `filter.wishlist` third (highest wishlist first), and `filter.print` fourth (lowest print first, only when `filter.bot` is `false`). Each account grabs only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
 
 </details>
 <details>
@@ -354,7 +355,7 @@ TOKEN_A 408785106942164992
 TOKEN_B 664508672713424926
 ```
 
-After a successful vote, the account waits 12 hours before voting again.
+After voting (or if already voted), the exact remaining cooldown is read directly from the top.gg vote page before scheduling the next vote.
 
 </details>
 <details>
@@ -365,6 +366,7 @@ Not keyed by token - one file for the whole tool. Optional.
 ```json
 {
     "captcha_solver": {
+        "auto_open": false,
         "captchasonic": ["KEY_1", "KEY_2"],
         "nonecap": ["KEY_1"],
         "yescaptcha": ["KEY_1"]
@@ -376,10 +378,11 @@ Not keyed by token - one file for the whole tool. Optional.
 }
 ```
 
-**captcha_solver** - map each service to a list of API keys (tried in order; invalid or empty-balance keys are skipped automatically):
+**captcha_solver** - controls automatic popup behavior and maps each solver service to a list of API keys (keys that run out of balance or hit quota errors enter a temporary cooldown and recover automatically when topped up):
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
+| `auto_open` | Boolean | `false` | Automatically open pending captchas in a modal on any open tab (`/`, `/terminal`, `/data`, `/captcha`) so browser extensions or external solvers can solve them immediately |
 | `<service>` | List | `[]` | List of API keys for a supported [CAPTCHA SOLVER](#captcha-solver) service |
 
 **discord_webhook** - sends a Discord alert with a link to the captcha message when any account hits a captcha:

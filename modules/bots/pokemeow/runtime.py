@@ -98,6 +98,7 @@ def start_macro():
             client.is_blocked = False
             client.fish_disabled = False
             client.broke_balls.clear()
+            client.pending_balls.clear()
         client.macro_enabled = True
     if clients:
         logger.debug(f'Macro enabled ({len(clients)} account(s))')

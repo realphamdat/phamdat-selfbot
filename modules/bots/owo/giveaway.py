@@ -20,8 +20,8 @@ class Giveaway:
             await button.click()
             client.ga_joined.add(message.id)
             client.logger.info(f'Joined giveaway ({message.id})')
-        except discord.HTTPException as exc:
-            if 'COMPONENT_VALIDATION_FAILED' in str(exc):
+        except discord.HTTPException as error:
+            if 'COMPONENT_VALIDATION_FAILED' in str(error):
                 client.ga_joined.add(message.id)
             else:
-                client.logger.warning(f'Failed to join giveaway {message.id} (HTTP {exc.status})')
+                client.logger.warning(f'Failed to join giveaway {message.id} (HTTP {error.status})')

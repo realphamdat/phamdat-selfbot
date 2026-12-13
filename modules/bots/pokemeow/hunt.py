@@ -27,6 +27,13 @@ class Hunt:
             if not client.can_run() or time.time() < client.cooldown_hunt or not client.current_channel:
                 return
 
+            if client.pending_balls:
+                missing = list(client.pending_balls)
+                client.pending_balls.clear()
+                await Shop.check_and_buy(client, extra_missing=missing)
+                if not client.can_run():
+                    return
+
             channel = client.current_channel
             await client.send_command(channel, f'{client.prefix}p')
             client.cooldown_hunt = Hunt._next_cooldown(client)
@@ -90,8 +97,8 @@ class Hunt:
             if button is None:
                 target_name = name or 'Pokemon'
                 client.logger.warning(f'No usable ball button for {target_name} ({rarity})')
-                await Shop.check_and_buy(client, message, extra_missing=extra_missing or ['pokeball'], out_of_balls=True, encounter_active=True)
-                client.cooldown_hunt = Hunt._next_cooldown(client)
+                client.pending_balls.update(item for item in (extra_missing or ('pokeball',)) if item in ('pokeball', 'greatball', 'ultraball', 'diveball', 'masterball'))
+                client.cooldown_hunt = max(Hunt._next_cooldown(client), time.time() + 25)
                 return
 
             waiter = asyncio.create_task(client.wait_for(

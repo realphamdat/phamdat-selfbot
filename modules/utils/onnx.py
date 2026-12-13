@@ -3,13 +3,11 @@ import io
 import threading
 
 import numpy as np
-import onnxruntime
 from PIL import Image
 
 from modules.utils import http
 from modules.utils.logger import get_logger
 
-onnxruntime.set_default_logger_severity(3)
 logger = get_logger('onnx')
 
 
@@ -25,6 +23,9 @@ class OnnxSolver:
     def predict(self, data, max_count=0):
         with self.lock:
             if self.session is None:
+                import onnxruntime
+
+                onnxruntime.set_default_logger_severity(3)
                 available = onnxruntime.get_available_providers()
                 providers = ['CUDAExecutionProvider', 'CPUExecutionProvider'] if 'CUDAExecutionProvider' in available else ['CPUExecutionProvider']
                 self.session = onnxruntime.InferenceSession(self.model_path, providers=providers)

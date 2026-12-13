@@ -25,7 +25,14 @@ BALL_CODES = {
 
 CODE_TO_BALL = {code: ball for ball, code in BALL_CODES.items()}
 
-BALL_ORDER = ('masterball', 'diveball', 'premierball', 'ultraball', 'greatball', 'pokeball')
+BALL_FALLBACKS = {
+    'pokeball': ('pokeball',),
+    'greatball': ('greatball', 'pokeball'),
+    'ultraball': ('ultraball', 'greatball', 'pokeball'),
+    'diveball': ('diveball', 'ultraball', 'greatball', 'pokeball'),
+    'premierball': ('premierball', 'ultraball', 'greatball', 'pokeball'),
+    'masterball': ('masterball', 'premierball', 'ultraball', 'greatball', 'pokeball'),
+}
 
 BUY_PRIORITY = ('pokeball', 'greatball', 'ultraball', 'diveball', 'masterball')
 
@@ -107,9 +114,8 @@ def select_ball_button(message, desired_ball):
     if desired in available:
         return desired, available[desired], False
 
-    index = BALL_ORDER.index(desired) if desired in BALL_ORDER else len(BALL_ORDER) - 1
-    for fallback in BALL_ORDER[index + 1:]:
-        if fallback in available:
+    for fallback in BALL_FALLBACKS.get(desired, ()):
+        if fallback != desired and fallback in available:
             return fallback, available[fallback], True
 
     return None, None, True
@@ -152,8 +158,8 @@ class Shop:
             client.logger.critical('Out of balls and auto-buy disabled, macro stopped')
 
     @staticmethod
-    async def check_and_buy(client, message=None, extra_missing=None, out_of_balls=False, encounter_active=False):
-        if encounter_active or not client.can_run():
+    async def check_and_buy(client, message=None, extra_missing=None, out_of_balls=False):
+        if not client.can_run():
             return False
         channel = client.current_channel
         if not channel:
@@ -218,6 +224,9 @@ class Shop:
 
             body = Shop._response_text(response).lower()
             if 'captcha' in body:
+                return bought_any
+            if 'already spawned' in body or 'spawned first' in body or 'in an encounter' in body:
+                client.pending_balls.update(item for item, _ in to_buy)
                 return bought_any
             if any(keyword in body for keyword in ('not enough pokecoins', 'not enough', "don't have enough", 'cannot afford', 'insufficient')):
                 hit_broke = True
