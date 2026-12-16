@@ -25,6 +25,7 @@ SERIES_BOTTOM = 0.89
 PRINT_TOP = 0.87
 PRINT_BOTTOM = 0.94
 MIN_CONFIDENCE_BY_FIELD = {'name': 0.18, 'series': 0.18, 'print': 0.12}
+PRINT_TIER_RANKS = {'single': 1, 'low': 2, 'mid': 3}
 
 _HASH_DIGITS = str.maketrans({
     'O': '0', 'o': '0', 'I': '1', 'l': '1', '|': '1',
@@ -312,14 +313,17 @@ def match_card_rule(card, rules):
 
 def select_cards(cards, rules, filter_config):
     config = filter_config or {}
-    use_bot = bool(config.get('bot', True))
+    use_bot = bool(config.get('bot', False))
     min_wishlist = int(config.get('wishlist', 0) or 0)
     max_print = 0 if use_bot else int(config.get('print', 0) or 0)
+    use_rare_print = use_bot and bool(config.get('rare_print', True))
 
     ranked = []
     for card in cards:
         raw_print = card.get('print')
         print_number = int(raw_print) if raw_print is not None else 999999
+        print_tier = card.get('print_tier')
+        tier_rank = PRINT_TIER_RANKS.get(print_tier, 9)
         wishes = card.get('wishes')
         wish_count = int(wishes) if wishes is not None else -1
         rule_tier = match_card_rule(card, rules)
@@ -327,29 +331,29 @@ def select_cards(cards, rules, filter_config):
         if rule_tier == 0:
             tier = 0
             reason = 'card'
-            primary = -wish_count
-            secondary = print_number
+            sort_key = (-wish_count, tier_rank, print_number)
         elif rule_tier == 1:
             tier = 1
             reason = 'series'
-            primary = -wish_count
-            secondary = print_number
+            sort_key = (-wish_count, tier_rank, print_number)
         elif min_wishlist > 0 and wish_count >= min_wishlist:
             tier = 2
             reason = 'wishlist'
-            primary = -wish_count
-            secondary = print_number
+            sort_key = (-wish_count, tier_rank, print_number)
+        elif use_rare_print and print_tier in PRINT_TIER_RANKS:
+            tier = 3
+            reason = f'{print_tier}-print'
+            sort_key = (tier_rank, print_number, -wish_count)
         elif max_print > 0 and print_number <= max_print:
             tier = 3
             reason = 'print'
-            primary = print_number
-            secondary = -wish_count
+            sort_key = (print_number, -wish_count, tier_rank)
         else:
             continue
 
         card_copy = dict(card)
         card_copy['reason'] = reason
-        ranked.append((tier, primary, secondary, card['index'], card_copy))
+        ranked.append((tier, sort_key, card['index'], card_copy))
 
-    ranked.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
-    return [item[4] for item in ranked]
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in ranked]

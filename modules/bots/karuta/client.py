@@ -143,6 +143,10 @@ class KarutaClient(discord.Client):
         elif getattr(after.author, 'bot', False):
             await self.coordinator.handle_analyzer_message(after)
 
+    async def on_raw_reaction_add(self, payload):
+        if payload.user_id == self.BOT_ID:
+            await self.coordinator.handle_karuta_reaction(payload)
+
     async def close(self):
         task = self._connection._ready_task
         if task is not None:

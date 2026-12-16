@@ -3,6 +3,7 @@
     "vote": true,
     "daily": true,
     "grab": true,
+    "event": true,
 
     "channel": 0,
 
@@ -14,6 +15,7 @@
     "filter": {
         "bot": false,
         "wishlist": 50,
-        "print": 100
+        "print": 100,
+        "rare_print": true
     }
 }

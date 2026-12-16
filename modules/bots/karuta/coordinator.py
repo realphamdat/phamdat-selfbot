@@ -7,7 +7,7 @@ import time
 import aiohttp
 import discord
 
-from modules.bots.karuta import ocr
+from modules.bots.karuta import analyzer, ocr
 from modules.utils import http
 from modules.utils.component import Component
 from modules.utils.data_store import read_lines
@@ -15,25 +15,23 @@ from modules.utils.logger import format_duration, get_logger
 
 logger = get_logger('karuta')
 
-CARD_EMOJIS = ('1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣')
+CARD_EMOJIS = ('1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟')
+CARD_SLOT_CLEAN_EMOJIS = frozenset(emoji.replace('\ufe0f', '') for emoji in CARD_EMOJIS)
+CARD_SLOT_NAME_PATTERN = re.compile(r'^(?:no_|num_|number_|k_)?(?:[1-9]|10)$', re.IGNORECASE)
+
 GRAB_COOLDOWN = 600
 DAILY_COOLDOWN = 86400
 LU_COOLDOWN = 11
 LU_CACHE_TTL = 7200
 DROP_GRAB_CUTOFF = 50
 DROP_MIN_LOOKUP_TIME_LEFT = 1
+DROP_BUTTON_READY_WAIT = 2.0
+DROP_REACTION_READY_WAIT = 5.0
 ANALYSIS_TIMEOUT = 12
 ANALYSIS_SETTLE_DELAY = 0.8
+ANALYSIS_MERGE_GRACE = 0.25
 COMMAND_TIMEOUT = 10
 REMINDER_KEYS = ('Daily', 'Drop', 'Grab')
-
-ANALYSIS_WISH_PATTERN = re.compile(
-    r'[`*_]*(?:[♡♥❤]\ufe0f?|<a?:[a-zA-Z0-9_]*(?:heart|wish)[a-zA-Z0-9_]*:\d+>)[\s`*_]*([\d,]+)[\s`*_]*'
-)
-ANALYSIS_BADGE_PATTERN = re.compile(
-    r'\[(?:LOW|MID|HIGH|SINGLE)[- ]?(?:PRINT|WISH)[^\]]*\]|\(\d{1,3}%\)|<@[!&]?\d+>|<#\d+>|<a?:[a-zA-Z0-9_]+:\d+>',
-    re.IGNORECASE,
-)
 
 
 class Coordinator:
@@ -45,7 +43,12 @@ class Coordinator:
         self._seen_drops = collections.deque(maxlen=300)
         self._seen_events = collections.deque(maxlen=300)
         self._seen_analysis = collections.deque(maxlen=300)
+        self._claimed_event_items = collections.deque(maxlen=300)
         self._expired_drops = collections.deque(maxlen=300)
+        self._active_drops = collections.OrderedDict()
+        self._karuta_reactions = collections.OrderedDict()
+        self._reaction_events = {}
+        self._component_events = {}
         self._analysis_cards = collections.OrderedDict()
         self._analysis_events = {}
         self._reply_to_drop = collections.OrderedDict()
@@ -55,6 +58,7 @@ class Coordinator:
         self._drop_lock = asyncio.Lock()
         self._pending_drop_messages = 0
         self._last_drop_user_id = None
+        self._last_event_user_id = None
 
     def reload_filters(self, config):
         self.config = config
@@ -65,8 +69,14 @@ class Coordinator:
 
     def stop(self):
         self._claiming.clear()
+        self._active_drops.clear()
+        self._karuta_reactions.clear()
         self._analysis_cards.clear()
         self._reply_to_drop.clear()
+        for event_map in (self._reaction_events, self._component_events):
+            for waiters in list(event_map.values()):
+                for event in list(waiters):
+                    event.set()
         for event in list(self._analysis_events.values()):
             event.set()
 
@@ -90,6 +100,19 @@ class Coordinator:
         now = time.time()
         return [client for client in self.clients if self._is_grab_ready(client, now)]
 
+    def _next_round_robin_client(self, pool, last_user_id):
+        if not pool:
+            return None
+        last_index = next(
+            (index for index, client in enumerate(self.clients)
+             if client.user and client.user.id == last_user_id),
+            -1,
+        )
+        if last_index < 0:
+            return pool[0]
+        ordered = self.clients[last_index + 1:] + self.clients[:last_index + 1]
+        return next((client for client in ordered if client in pool), pool[0])
+
     def _next_drop_client(self):
         now = time.time()
         grab_enabled = bool(self.config.get('grab'))
@@ -100,22 +123,18 @@ class Coordinator:
             and now >= client.drop_ready_at
             and (not grab_enabled or now >= client.grab_ready_at)
         ]
-        if not ready:
-            return None
+        return self._next_round_robin_client(ready, self._last_drop_user_id)
 
-        last_index = next(
-            (index for index, client in enumerate(self.clients)
-             if client.user and client.user.id == self._last_drop_user_id),
-            -1,
-        )
-        if last_index < 0:
-            return ready[0]
-
-        ordered = self.clients[last_index + 1:] + self.clients[:last_index + 1]
-        return next((client for client in ordered if client in ready), ready[0])
+    def _pick_event_client(self, dropper):
+        if dropper is not None and dropper.can_run():
+            return dropper
+        client = self._next_round_robin_client(self._ready_clients(), self._last_event_user_id)
+        if client is not None and client.user is not None:
+            self._last_event_user_id = client.user.id
+        return client
 
     def _uses_bot_filter(self):
-        return bool((self.config.get('filter') or {}).get('bot', True))
+        return bool((self.config.get('filter') or {}).get('bot', False))
 
     def _can_drop(self, client):
         ocr_required = bool(self.config.get('grab') and not self._uses_bot_filter())
@@ -167,6 +186,61 @@ class Coordinator:
         if reference is None or getattr(reference, 'message_id', None) is None:
             return True
         return reference.message_id == sent_id
+
+    @staticmethod
+    def _emoji_key(emoji):
+        emoji_id = getattr(emoji, 'id', None)
+        emoji_name = getattr(emoji, 'name', None)
+        if emoji_id:
+            return f'{emoji_name or ""}:{emoji_id}'
+        return (emoji_name or str(emoji or '')).replace('\ufe0f', '').strip()
+
+    @staticmethod
+    def _is_card_slot_emoji(emoji):
+        if emoji is None:
+            return False
+        name = (getattr(emoji, 'name', None) or str(emoji)).replace('\ufe0f', '').strip()
+        if not name:
+            return False
+        if name in CARD_SLOT_CLEAN_EMOJIS:
+            return True
+        return bool(CARD_SLOT_NAME_PATTERN.fullmatch(name))
+
+    @staticmethod
+    def _is_card_slot_button(button):
+        if getattr(button, 'emoji', None) is not None and Coordinator._is_card_slot_emoji(button.emoji):
+            return True
+        label = (getattr(button, 'label', None) or '').strip()
+        return label.isdigit() and 1 <= int(label) <= 10
+
+    @staticmethod
+    def _is_quiz_button(button):
+        label = (getattr(button, 'label', None) or '').strip().lower()
+        emoji = str(getattr(button, 'emoji', None) or '')
+        return 'quiz' in label or '🧠' in emoji
+
+    @staticmethod
+    def _find_quiz_buttons(buttons):
+        exact = [
+            button for button in buttons
+            if 'quiz' in (getattr(button, 'label', None) or '').lower()
+            and '🧠' in str(getattr(button, 'emoji', None) or '')
+        ]
+        if exact:
+            return exact
+        return [button for button in buttons if Coordinator._is_quiz_button(button)]
+
+    @staticmethod
+    def _is_daily_claimed_text(text):
+        lower = (text or '').lower()
+        return 'already' in lower or 'must wait' in lower
+
+    @staticmethod
+    def _is_daily_quiz_message(message):
+        if not message:
+            return False
+        lower = Coordinator._message_text(message).lower()
+        return 'daily quiz' in lower or 'answer the following quiz' in lower
 
     async def sync_reminders(self, client):
         drop_channel_id = self._drop_channel_id()
@@ -256,8 +330,8 @@ class Coordinator:
                     return False
                 if message.attachments or not Coordinator._matches_sent(message, sent.id):
                     return False
-                lower = Coordinator._message_text(message).lower()
-                return bool(message.components) or 'already' in lower or 'must wait' in lower
+                body = Coordinator._message_text(message)
+                return bool(message.components) or Coordinator._is_daily_claimed_text(body)
 
             try:
                 response = await client.wait_for('message', check=check, timeout=COMMAND_TIMEOUT)
@@ -267,48 +341,83 @@ class Coordinator:
                 return
 
             body = Coordinator._message_text(response)
-            lower = body.lower()
-            if 'already' in lower or 'must wait' in lower:
+            if Coordinator._is_daily_claimed_text(body):
                 wait = Coordinator._parse_wait_seconds(body) or DAILY_COOLDOWN
                 client.daily_ready_at = time.time() + wait + 5
                 client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
                 return
 
-            buttons = [button for button in Component.buttons(response) if not button.disabled]
-            if not buttons:
-                client.daily_ready_at = time.time() + 1800
-                client.logger.warning('Daily quiz button missing, retry in 30m')
-                return
+            all_buttons = list(Component.buttons(response))
+            if Coordinator._is_daily_quiz_message(response):
+                quiz_message = response
+            else:
+                quiz_buttons = Coordinator._find_quiz_buttons(all_buttons)
+                if quiz_buttons and all(button.disabled for button in quiz_buttons):
+                    wait = Coordinator._parse_wait_seconds(body) or DAILY_COOLDOWN
+                    client.daily_ready_at = time.time() + wait + 5
+                    client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
+                    return
 
-            waiter = asyncio.create_task(client.wait_for(
-                'raw_message_edit',
-                check=lambda raw: raw.message_id == response.id and getattr(raw, 'message', None) is not None,
-                timeout=COMMAND_TIMEOUT,
-            ))
-            try:
-                await buttons[0].click()
-            except discord.HTTPException as error:
-                waiter.cancel()
-                await asyncio.gather(waiter, return_exceptions=True)
-                client.daily_ready_at = time.time() + 1800
-                client.logger.warning(f'Failed to click daily quiz button (HTTP {error.status})')
-                return
+                quiz_button = next((button for button in quiz_buttons if not button.disabled), None)
+                if quiz_button is None:
+                    client.daily_ready_at = time.time() + 1800
+                    client.logger.warning('Daily quiz button missing, retry in 30m')
+                    return
 
-            try:
-                edited = (await waiter).message
-            except asyncio.TimeoutError:
+                await asyncio.sleep(random.uniform(0.4, 0.8))
+                waiter = asyncio.create_task(client.wait_for(
+                    'raw_message_edit',
+                    check=lambda raw: (
+                        raw.message_id == response.id
+                        and getattr(raw, 'message', None) is not None
+                        and (
+                            Coordinator._is_daily_quiz_message(raw.message)
+                            or Coordinator._is_daily_claimed_text(Coordinator._message_text(raw.message))
+                        )
+                    ),
+                    timeout=COMMAND_TIMEOUT,
+                ))
                 try:
-                    edited = await channel.fetch_message(response.id)
-                except discord.HTTPException:
-                    edited = None
+                    await quiz_button.click()
+                except discord.HTTPException as error:
+                    waiter.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
+                    client.daily_ready_at = time.time() + 1800
+                    client.logger.warning(f'Failed to click daily quiz button (HTTP {error.status})')
+                    return
 
-            answer_buttons = [button for button in Component.buttons(edited) if not button.disabled] if edited else []
+                try:
+                    quiz_message = (await waiter).message
+                except asyncio.TimeoutError:
+                    try:
+                        fetched = await channel.fetch_message(response.id)
+                    except discord.HTTPException:
+                        fetched = None
+                    quiz_message = fetched if (
+                        fetched and (
+                            Coordinator._is_daily_quiz_message(fetched)
+                            or Coordinator._is_daily_claimed_text(Coordinator._message_text(fetched))
+                        )
+                    ) else None
+
+            if quiz_message is not None:
+                quiz_body = Coordinator._message_text(quiz_message)
+                if Coordinator._is_daily_claimed_text(quiz_body):
+                    wait = Coordinator._parse_wait_seconds(quiz_body) or DAILY_COOLDOWN
+                    client.daily_ready_at = time.time() + wait + 5
+                    client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
+                    return
+
+            answer_buttons = [
+                button for button in Component.buttons(quiz_message)
+                if not button.disabled and not Coordinator._is_quiz_button(button)
+            ] if quiz_message else []
             if not answer_buttons:
                 client.daily_ready_at = time.time() + 1800
                 client.logger.warning('Daily answer options timed out, retry in 30m')
                 return
 
-            await asyncio.sleep(random.uniform(0.4, 0.9))
+            await asyncio.sleep(random.uniform(0.5, 0.9))
             try:
                 await answer_buttons[0].click()
             except discord.HTTPException as error:
@@ -352,13 +461,157 @@ class Coordinator:
 
             await asyncio.sleep(random.uniform(2.0, 4.0))
 
+    def _register_active_drop(self, message, dropper, card_count):
+        self._active_drops[message.id] = {
+            'channel_id': message.channel.id,
+            'dropper': dropper,
+            'card_count': card_count,
+            'created_at': time.monotonic(),
+        }
+        while len(self._active_drops) > 100:
+            self._active_drops.popitem(last=False)
+
+        if self.config.get('event') and message.components:
+            self._schedule_event_buttons(message)
+
+    def _schedule_event_buttons(self, message):
+        if not self.config.get('event') or message.id in self._expired_drops or message.id not in self._active_drops:
+            return
+        for button in Component.buttons(message):
+            if button.disabled or Coordinator._is_card_slot_button(button):
+                continue
+            button_key = getattr(button, 'custom_id', None) or Coordinator._emoji_key(button.emoji or button.label or 'event')
+            claim_key = (message.id, f'button:{button_key}')
+            if claim_key in self._claimed_event_items:
+                continue
+            self._claimed_event_items.append(claim_key)
+            label = str(button.emoji or button.label or 'item').strip()
+            asyncio.create_task(self._grab_event_button(message.id, message.channel.id, button_key, label))
+
+    async def handle_karuta_reaction(self, payload):
+        drop_channel_id = self._drop_channel_id()
+        if drop_channel_id > 0 and payload.channel_id != drop_channel_id:
+            return
+
+        emoji_key = Coordinator._emoji_key(payload.emoji)
+        if not emoji_key:
+            return
+
+        reactions = self._karuta_reactions.setdefault(payload.message_id, {})
+        if emoji_key in reactions:
+            return
+        reactions[emoji_key] = payload.emoji
+        while len(self._karuta_reactions) > 100:
+            self._karuta_reactions.popitem(last=False)
+
+        for event in tuple(self._reaction_events.get(payload.message_id, ())):
+            event.set()
+
+        if not self.config.get('event') or Coordinator._is_card_slot_emoji(payload.emoji):
+            return
+        if payload.message_id in self._expired_drops:
+            return
+
+        asyncio.create_task(
+            self._grab_event_reaction(payload.message_id, payload.channel_id, payload.emoji, emoji_key)
+        )
+
+    async def _grab_event_reaction(self, message_id, channel_id, emoji, emoji_key):
+        drop = self._active_drops.get(message_id)
+        if drop is None:
+            await asyncio.sleep(0.3)
+            drop = self._active_drops.get(message_id)
+        if drop is None or message_id in self._expired_drops or not self.config.get('event'):
+            return
+        if (time.monotonic() - drop['created_at']) >= DROP_GRAB_CUTOFF:
+            return
+
+        claim_key = (message_id, emoji_key)
+        if claim_key in self._claimed_event_items:
+            return
+        self._claimed_event_items.append(claim_key)
+
+        client = self._pick_event_client(drop['dropper'])
+        if client is None:
+            return
+
+        await asyncio.sleep(random.uniform(0.35, 0.75))
+        if not client.can_run() or message_id in self._expired_drops:
+            return
+
+        channel = await client.resolve_channel(channel_id)
+        if channel is None:
+            return
+
+        try:
+            await channel.get_partial_message(message_id).add_reaction(emoji)
+            client.logger.info(f'Grabbed event item {emoji}')
+        except discord.HTTPException as error:
+            client.logger.warning(f'Failed to grab event item (HTTP {error.status})')
+
+    async def _grab_event_button(self, message_id, channel_id, button_key, label):
+        drop = self._active_drops.get(message_id)
+        if drop is None or message_id in self._expired_drops or not self.config.get('event'):
+            return
+
+        client = self._pick_event_client(drop['dropper'])
+        if client is None:
+            return
+
+        min_ready_at = drop['created_at'] + random.uniform(0.85, 1.25)
+        wait = max(random.uniform(0.25, 0.55), min_ready_at - time.monotonic())
+        await asyncio.sleep(wait)
+        if not client.can_run() or message_id in self._expired_drops:
+            return
+
+        channel = await client.resolve_channel(channel_id)
+        if channel is None:
+            return
+
+        try:
+            target = await channel.fetch_message(message_id)
+        except discord.HTTPException:
+            return
+
+        event_button = next(
+            (
+                button for button in Component.buttons(target)
+                if not button.disabled
+                and not Coordinator._is_card_slot_button(button)
+                and (
+                    getattr(button, 'custom_id', None) == button_key
+                    or Coordinator._emoji_key(button.emoji or button.label or 'event') == button_key
+                )
+            ),
+            None,
+        )
+        if event_button is None:
+            return
+
+        try:
+            await event_button.click()
+            client.logger.info(f'Grabbed event item {label}')
+        except discord.HTTPException as error:
+            client.logger.warning(f'Failed to click event item button (HTTP {error.status})')
+
     async def handle_karuta_edit(self, message):
         if 'this drop has expired' in (message.content or '').lower():
             if message.id not in self._expired_drops:
                 self._expired_drops.append(message.id)
-            event = self._analysis_events.get(message.id)
-            if event is not None:
+            self._active_drops.pop(message.id, None)
+            analysis_event = self._analysis_events.get(message.id)
+            if analysis_event is not None:
+                analysis_event.set()
+            for event_map in (self._reaction_events, self._component_events):
+                for event in tuple(event_map.get(message.id, ())):
+                    event.set()
+            return
+
+        if message.id in self._active_drops and message.components:
+            for event in tuple(self._component_events.get(message.id, ())):
                 event.set()
+            if self.config.get('event'):
+                self._schedule_event_buttons(message)
 
     async def handle_analyzer_message(self, message):
         if not self.config.get('grab') or not self._uses_bot_filter():
@@ -384,135 +637,19 @@ class Coordinator:
             return
         self._seen_analysis.append(dedup_key)
 
-        parsed = Coordinator._parse_analysis_cards(text)
+        author_id = getattr(getattr(message, 'author', None), 'id', None)
+        bot_rank, parsed = analyzer.parse_analysis(text, author_id=author_id)
         if not parsed:
             return
 
         bucket = self._analysis_cards.setdefault(drop_id, {})
-        for card in parsed:
-            existing = bucket.get(card['index'])
-            if existing is None or (not existing.get('series') and card.get('series')):
-                bucket[card['index']] = card
+        analyzer.merge_cards(bucket, bot_rank, parsed)
         while len(self._analysis_cards) > 100:
             self._analysis_cards.popitem(last=False)
 
         event = self._analysis_events.get(drop_id)
         if event is not None:
             event.set()
-
-    @staticmethod
-    def _extract_slot_index(prefix):
-        for emoji_name in reversed(re.findall(r'<a?:([a-zA-Z0-9_]+):\d+>', prefix)):
-            digit_match = re.search(r'(?<!\d)([1-9])(?!\d)', emoji_name)
-            if digit_match:
-                return int(digit_match.group(1)) - 1
-
-        clean_prefix = re.sub(r'<a?:[a-zA-Z0-9_]+:\d+>', ' ', prefix)
-        keycap_match = re.search(r'([1-9])\ufe0f?\u20e3', clean_prefix)
-        if keycap_match:
-            return int(keycap_match.group(1)) - 1
-
-        for index, symbol in enumerate('①②③④⑤⑥⑦⑧⑨'):
-            if symbol in clean_prefix:
-                return index
-
-        plain_match = re.search(r'(?:^|[\s`*_\[(#])([1-9])(?:[\s`*_.\]):\-]|$)', clean_prefix)
-        if plain_match:
-            return int(plain_match.group(1)) - 1
-        return None
-
-    @staticmethod
-    def _clean_analysis_field(raw):
-        cleaned = ANALYSIS_BADGE_PATTERN.sub('', raw or '')
-        cleaned = cleaned.replace('**', '').replace('__', '').replace('`', '')
-        cleaned = re.sub(r'[\s🔥⭐✨💎🌸🎉🚨]+$', '', cleaned)
-        return ocr.clean_name(cleaned)
-
-    @staticmethod
-    def _is_metadata_segment(segment):
-        plain = segment.strip().strip('`*_ ')
-        if not plain:
-            return True
-        if re.fullmatch(r'#\s*\d+|p\d+', plain, re.IGNORECASE):
-            return True
-        if re.fullmatch(r'(?:◈|ed(?:ition)?\s*)\s*\d+', plain, re.IGNORECASE):
-            return True
-        return False
-
-    @staticmethod
-    def _parse_analysis_cards(text):
-        lower_text = (text or '').lower()
-        series_first = 'dropped cards' in lower_text or 'apricot' in lower_text
-        cards_by_index = {}
-
-        for raw_line in (text or '').splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith('-#') or line.startswith('```'):
-                continue
-
-            wish_match = ANALYSIS_WISH_PATTERN.search(line)
-            if not wish_match:
-                continue
-
-            slot_index = Coordinator._extract_slot_index(line[:wish_match.start()])
-            if slot_index is None:
-                continue
-
-            wishes = int(wish_match.group(1).replace(',', ''))
-            tail = ANALYSIS_BADGE_PATTERN.sub('', line[wish_match.end():]).strip()
-            tail = re.sub(r'^[\s·•‧|\-–—:]+', '', tail).strip()
-            if not tail:
-                continue
-
-            if re.search(r'[·•‧|]', tail):
-                raw_segments = re.split(r'\s*[·•‧|]\s*', tail)
-            elif re.search(r'\s+[-–—]\s+', tail):
-                raw_segments = re.split(r'\s+[-–—]\s+', tail)
-            else:
-                raw_segments = [tail]
-
-            segments = [seg.strip() for seg in raw_segments if not Coordinator._is_metadata_segment(seg)]
-            if len(segments) > 2:
-                segments = [
-                    seg for seg in segments
-                    if not re.fullmatch(r'`[a-z0-9]{5,8}`', seg.strip())
-                ]
-            if not segments:
-                continue
-
-            if len(segments) == 1:
-                bold = re.search(r'\*\*([^*\n]+)\*\*', segments[0])
-                name = ocr.clean_name(bold.group(1)) if bold else Coordinator._clean_analysis_field(segments[0])
-                series = ''
-            else:
-                first, second = segments[0], segments[-1]
-                first_bold = re.search(r'\*\*([^*\n]+)\*\*', first)
-                second_bold = re.search(r'\*\*([^*\n]+)\*\*', second)
-                if first_bold and not second_bold:
-                    name = ocr.clean_name(first_bold.group(1))
-                    series = Coordinator._clean_analysis_field(second)
-                elif second_bold and not first_bold:
-                    name = ocr.clean_name(second_bold.group(1))
-                    series = Coordinator._clean_analysis_field(first)
-                elif series_first:
-                    series = Coordinator._clean_analysis_field(first)
-                    name = Coordinator._clean_analysis_field(second)
-                else:
-                    name = Coordinator._clean_analysis_field(first)
-                    series = Coordinator._clean_analysis_field(second)
-
-            if not name:
-                continue
-
-            cards_by_index[slot_index] = {
-                'index': slot_index,
-                'name': name,
-                'series': series,
-                'print': None,
-                'wishes': wishes,
-            }
-
-        return [cards_by_index[index] for index in sorted(cards_by_index)]
 
     async def _wait_drop_analysis(self, drop_id, card_count, deadline):
         expected = max(1, int(card_count or 3))
@@ -523,26 +660,32 @@ class Coordinator:
             self._analysis_events[drop_id] = event
 
         first_partial_at = None
+        first_complete_at = None
         try:
             while drop_id not in self._expired_drops and self._ready_clients():
+                now = time.monotonic()
                 bucket = self._analysis_cards.get(drop_id)
                 if bucket:
                     if len(bucket) >= expected:
-                        return [bucket[index] for index in sorted(bucket)]
-                    if first_partial_at is None:
-                        first_partial_at = time.monotonic()
+                        if first_complete_at is None:
+                            first_complete_at = now
+                        if now >= min(wait_limit, first_complete_at + ANALYSIS_MERGE_GRACE):
+                            return [bucket[index] for index in sorted(bucket)]
+                    elif first_partial_at is None:
+                        first_partial_at = now
 
-                now = time.monotonic()
-                target_end = min(wait_limit, first_partial_at + ANALYSIS_SETTLE_DELAY) if first_partial_at else wait_limit
+                if first_complete_at is not None:
+                    target_end = min(wait_limit, first_complete_at + ANALYSIS_MERGE_GRACE)
+                elif first_partial_at is not None:
+                    target_end = min(wait_limit, first_partial_at + ANALYSIS_SETTLE_DELAY)
+                else:
+                    target_end = wait_limit
+
                 remaining = target_end - now
                 if remaining <= 0:
                     break
 
                 event.clear()
-                bucket = self._analysis_cards.get(drop_id)
-                if bucket and len(bucket) >= expected:
-                    return [bucket[index] for index in sorted(bucket)]
-
                 try:
                     await asyncio.wait_for(event.wait(), timeout=min(0.5, remaining))
                 except asyncio.TimeoutError:
@@ -609,25 +752,23 @@ class Coordinator:
             return
         self._seen_drops.append(message.id)
 
+        our_by_id = {client.user.id: client for client in self.clients if client.user is not None}
+        dropper = our_by_id.get(int(player_drop.group(1))) if player_drop else None
+        card_count = int(player_drop.group(2) if player_drop else server_drop.group(1))
+        self._register_active_drop(message, dropper, card_count)
+
         if not self.config.get('grab'):
             return
 
-        our_by_id = {client.user.id: client for client in self.clients if client.user is not None}
-        dropper = None
         if player_drop:
-            dropper_id = int(player_drop.group(1))
-            if dropper_id not in our_by_id:
+            if dropper is None:
                 return
-            dropper = our_by_id[dropper_id]
-            card_count = int(player_drop.group(2))
             if not self._is_grab_ready(dropper):
                 dropper.logger.debug('Own drop ignored (grab unavailable)')
                 return
-        else:
-            card_count = int(server_drop.group(1))
-            if not self._grab_ready_clients():
-                logger.debug('Server drop ignored (no grab-ready account)')
-                return
+        elif not self._grab_ready_clients():
+            logger.debug('Server drop ignored (no grab-ready account)')
+            return
 
         self._pending_drop_messages += 1
         asyncio.create_task(self._process_drop(message, dropper, card_count))
@@ -644,6 +785,8 @@ class Coordinator:
         stats = []
         if card.get('print') is not None and card['print'] < 999999:
             stats.append(f"#{card['print']}")
+        elif card.get('print_tier'):
+            stats.append(f"{card['print_tier']}-print")
         if card.get('wishes') is not None:
             stats.append(f"♡{card['wishes']}")
         return ', '.join(stats)
@@ -716,13 +859,14 @@ class Coordinator:
         return cards
 
     async def _process_drop_locked(self, message, dropper, card_count):
-        drop_started = time.monotonic()
+        drop_meta = self._active_drops.get(message.id)
+        drop_started = drop_meta['created_at'] if drop_meta else time.monotonic()
         deadline = drop_started + DROP_GRAB_CUTOFF
         target_logger = dropper.logger if dropper and dropper.logger else logger
         filter_config = self.config.get('filter') or {}
         label = 'Drop' if dropper is not None else 'Server drop'
 
-        if bool(filter_config.get('bot', True)):
+        if bool(filter_config.get('bot', False)):
             cards = await self._wait_drop_analysis(message.id, card_count, deadline)
             if not cards:
                 if message.id not in self._expired_drops:
@@ -759,7 +903,10 @@ class Coordinator:
         if dropper is not None:
             chosen = assignments[0][0]
             stats = Coordinator._format_card_stats(chosen)
-            detail = f"{stats}, {chosen['reason']}" if stats else chosen['reason']
+            stat_tokens = [token.strip() for token in stats.split(',') if token.strip()]
+            if chosen['reason'] not in stat_tokens:
+                stat_tokens.append(chosen['reason'])
+            detail = ', '.join(stat_tokens)
             target_logger.info(
                 f"Drop matched #{chosen['index'] + 1} {chosen['name']} ({detail}): {summary}"
             )
@@ -991,16 +1138,123 @@ class Coordinator:
             self._lu_cache[cache_key] = (wishes, time.time())
         return wishes
 
+    @staticmethod
+    def _match_card_button(buttons, index, clean_emoji):
+        enabled = [button for button in buttons if not button.disabled]
+        if not enabled:
+            return None
+        slot_label = str(index + 1)
+        by_slot = next(
+            (
+                button for button in enabled
+                if (clean_emoji and clean_emoji in str(button.emoji or '').replace('\ufe0f', ''))
+                or (button.label or '').strip() == slot_label
+            ),
+            None,
+        )
+        if by_slot is not None:
+            return by_slot
+        slot_buttons = [button for button in enabled if Coordinator._is_card_slot_button(button)]
+        if index < len(slot_buttons):
+            return slot_buttons[index]
+        if index < len(enabled):
+            return enabled[index]
+        return None
+
+    async def _wait_for_component_update(self, message_id, timeout):
+        event = asyncio.Event()
+        waiters = self._component_events.setdefault(message_id, set())
+        waiters.add(event)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+            return message_id not in self._expired_drops
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            waiters.discard(event)
+            if not waiters:
+                self._component_events.pop(message_id, None)
+
+    async def _wait_for_karuta_reaction(self, message_id, clean_emoji, timeout):
+        existing = (self._karuta_reactions.get(message_id) or {}).get(clean_emoji)
+        if existing is not None:
+            return existing, False
+
+        event = asyncio.Event()
+        waiters = self._reaction_events.setdefault(message_id, set())
+        waiters.add(event)
+
+        deadline = time.monotonic() + timeout
+        try:
+            while message_id not in self._expired_drops:
+                existing = (self._karuta_reactions.get(message_id) or {}).get(clean_emoji)
+                if existing is not None:
+                    return existing, True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                event.clear()
+                existing = (self._karuta_reactions.get(message_id) or {}).get(clean_emoji)
+                if existing is not None:
+                    return existing, True
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=min(0.5, remaining))
+                except asyncio.TimeoutError:
+                    pass
+            return None, False
+        finally:
+            waiters.discard(event)
+            if not waiters:
+                self._reaction_events.pop(message_id, None)
+
+    async def _click_drop_button(self, client, channel, target, message_id, index, clean_emoji, card):
+        all_buttons = list(Component.buttons(target))
+        selected_button = Coordinator._match_card_button(all_buttons, index, clean_emoji)
+        if selected_button is None and any(button.disabled for button in all_buttons):
+            await self._wait_for_component_update(message_id, DROP_BUTTON_READY_WAIT)
+            if message_id in self._expired_drops or not client.can_run():
+                return True
+            try:
+                target = await channel.fetch_message(message_id)
+            except discord.HTTPException:
+                return True
+            selected_button = Coordinator._match_card_button(list(Component.buttons(target)), index, clean_emoji)
+
+        if selected_button is None:
+            return False
+
+        for attempt in range(2):
+            try:
+                await selected_button.click()
+                stats = Coordinator._format_card_stats(card)
+                stats_suffix = f' ({stats})' if stats else ''
+                client.logger.debug(f"Clicked grab #{index + 1}: {card['name']}{stats_suffix}")
+                return True
+            except discord.HTTPException as error:
+                if attempt == 0 and error.status not in (403, 404) and message_id not in self._expired_drops:
+                    await asyncio.sleep(0.5)
+                    try:
+                        target = await channel.fetch_message(message_id)
+                    except discord.HTTPException:
+                        return True
+                    selected_button = Coordinator._match_card_button(list(Component.buttons(target)), index, clean_emoji)
+                    if selected_button is not None:
+                        continue
+                client.logger.warning(f'Failed to click grab button (HTTP {error.status})')
+                return True
+        return True
+
     async def _grab_card(self, client, channel_id, message_id, card, is_own=False, order=0):
         if not client.can_run() or message_id in self._expired_drops:
             return
 
-        if is_own:
-            await asyncio.sleep(random.uniform(0.3, 0.7))
-        else:
-            await asyncio.sleep(random.uniform(0.4, 0.9) + order * 0.4)
+        drop_meta = self._active_drops.get(message_id)
+        created_at = drop_meta['created_at'] if drop_meta else time.monotonic()
+        min_elapsed = random.uniform(0.85, 1.25) if is_own else (random.uniform(0.95, 1.35) + order * 0.4)
+        wait = max(random.uniform(0.15, 0.35), (created_at + min_elapsed) - time.monotonic())
+        await asyncio.sleep(wait)
 
-        if message_id in self._expired_drops:
+        if not client.can_run() or message_id in self._expired_drops:
             return
 
         channel = await client.resolve_channel(channel_id)
@@ -1011,51 +1265,57 @@ class Coordinator:
         emoji = CARD_EMOJIS[index] if index < len(CARD_EMOJIS) else None
         clean_emoji = emoji.replace('\ufe0f', '') if emoji else ''
 
-        try:
-            target = await channel.fetch_message(message_id)
-        except discord.HTTPException:
-            return
-
-        buttons = [button for button in Component.buttons(target) if not button.disabled]
-        if buttons:
-            selected_button = next(
-                (button for button in buttons if clean_emoji and clean_emoji in str(button.emoji or '').replace('\ufe0f', '')),
-                None,
-            )
-            if selected_button is None and index < len(buttons):
-                selected_button = buttons[index]
-            if selected_button is not None:
-                try:
-                    await selected_button.click()
-                    stats = Coordinator._format_card_stats(card)
-                    stats_suffix = f' ({stats})' if stats else ''
-                    client.logger.debug(f"Clicked grab #{index + 1}: {card['name']}{stats_suffix}")
-                except discord.HTTPException as error:
-                    client.logger.warning(f'Failed to click grab button (HTTP {error.status})')
-                return
-
-        if not emoji:
-            return
-
-        matched_reaction = None
-        for _ in range(12):
-            if message_id in self._expired_drops:
-                return
-            matched_reaction = next(
-                (reaction for reaction in target.reactions if str(reaction.emoji).replace('\ufe0f', '') == clean_emoji),
-                None,
-            )
-            if matched_reaction is not None:
-                break
-            await asyncio.sleep(0.5)
+        target = None
+        if not self._karuta_reactions.get(message_id):
             try:
                 target = await channel.fetch_message(message_id)
             except discord.HTTPException:
                 return
+            if list(Component.buttons(target)):
+                if await self._click_drop_button(client, channel, target, message_id, index, clean_emoji, card):
+                    return
 
-        reaction_emoji = matched_reaction.emoji if matched_reaction is not None else emoji
+        if not emoji:
+            return
+
+        reaction_emoji = None
+        woke_from_event = False
+        if target is not None:
+            matched = next(
+                (reaction.emoji for reaction in target.reactions if str(reaction.emoji).replace('\ufe0f', '') == clean_emoji),
+                None,
+            )
+            if matched is not None:
+                reaction_emoji = matched
+
+        if reaction_emoji is None:
+            reaction_emoji, woke_from_event = await self._wait_for_karuta_reaction(
+                message_id, clean_emoji, DROP_REACTION_READY_WAIT
+            )
+
+        if reaction_emoji is None:
+            if message_id in self._expired_drops or not client.can_run():
+                return
+            try:
+                target = await channel.fetch_message(message_id)
+            except discord.HTTPException:
+                return
+            if list(Component.buttons(target)):
+                await self._click_drop_button(client, channel, target, message_id, index, clean_emoji, card)
+                return
+            matched = next(
+                (reaction.emoji for reaction in target.reactions if str(reaction.emoji).replace('\ufe0f', '') == clean_emoji),
+                None,
+            )
+            reaction_emoji = matched if matched is not None else emoji
+
+        if woke_from_event:
+            await asyncio.sleep(random.uniform(0.15, 0.35))
+        if not client.can_run() or message_id in self._expired_drops:
+            return
+
         try:
-            await target.add_reaction(reaction_emoji)
+            await channel.get_partial_message(message_id).add_reaction(reaction_emoji)
             stats = Coordinator._format_card_stats(card)
             stats_suffix = f' ({stats})' if stats else ''
             client.logger.debug(f"Reacted grab #{index + 1}: {card['name']}{stats_suffix}")

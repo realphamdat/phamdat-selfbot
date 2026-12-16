@@ -21,7 +21,7 @@ _loaded_state = None
 
 
 def _uses_ocr(config):
-    return bool(config.get('grab') and not (config.get('filter') or {}).get('bot', True))
+    return bool(config.get('grab') and not (config.get('filter') or {}).get('bot', False))
 
 
 def _load_config_and_tokens():

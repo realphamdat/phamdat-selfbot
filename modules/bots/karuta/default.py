@@ -3,6 +3,7 @@ KARUTA_DEFAULT_CONFIG = {
     'vote': True,
     'daily': True,
     'grab': True,
+    'event': True,
 
     'channel': 0,
 
@@ -12,8 +13,9 @@ KARUTA_DEFAULT_CONFIG = {
     },
 
     'filter': {
-        'bot': True,
+        'bot': False,
         'wishlist': 50,
         'print': 100,
+        'rare_print': True,
     },
 }

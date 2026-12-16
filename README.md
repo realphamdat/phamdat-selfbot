@@ -117,7 +117,7 @@ Everything lives in the `data/` folder, split into `data/bots/` and `data/extens
 |--------|------|------|---------|
 | OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
 | PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
-| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, analyzer-bot/OCR card selection, grab, daily and vote |
+| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, analyzer-bot/OCR card selection, grab, seasonal event items, daily and vote |
 | Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
 | Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
 
@@ -303,7 +303,7 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 <details>
 <summary><b>Karuta</b> - Bot - <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily`, vote on top.gg, trigger scheduled `k!d` drops, evaluate drops via analyzer bot replies (`filter.bot: true`) or local PaddleOCR + `k!lu` (`filter.bot: false`), and route random server drops to accounts with a free grab.
+Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily` (`🧠 Quiz`), vote on top.gg, trigger scheduled `k!d` drops, collect seasonal event drop items, evaluate drops via dedicated analyzer bot parsers (`filter.bot: true`) or local PaddleOCR + `k!lu` (`filter.bot: false`), and route random server drops to accounts with a free grab.
 
 **Files inside `data/bots/karuta/`**
 
@@ -318,16 +318,18 @@ Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!
 |-----|------|---------|---------|
 | `prefix` | String | `"k!"` | Prefix for Karuta commands |
 | `vote` | Boolean | `true` | Vote Karuta on top.gg for each account |
-| `daily` | Boolean | `true` | Claim `k!daily` and answer the quiz prompt |
+| `daily` | Boolean | `true` | Claim `k!daily` via the `🧠 Quiz` button and submit a quiz answer |
 | `grab` | Boolean | `true` | Enable card grabbing |
+| `event` | Boolean | `true` | Grab seasonal event items spawned on player and server drops (no grab cooldown) |
 | `channel` | Number | `0` | Channel ID where accounts run Karuta commands and watch drops |
 | `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
 | `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
-| `filter.bot` | Boolean | `false` | Read wishlist, character and series from analyzer bot replies (`CardCompanion`, `Queen's Right Leg`, `Karibbit`, ...) instead of running OCR and `k!lu` |
+| `filter.bot` | Boolean | `false` | Parse drop analysis replies from `CardCompanion`, `Karibbit` and `Queen's Right Leg` instead of running OCR and `k!lu` |
 | `filter.wishlist` | Number | `50` | Minimum wishlist count to grab cards outside `card.txt` (`0` disables) |
 | `filter.print` | Number | `100` | Maximum print number (`<=`) to grab when `filter.bot` is `false` (`0` disables; ignored when `filter.bot` is `true`) |
+| `filter.rare_print` | Boolean | `true` | Grab cards flagged with single, low or mid print badges by analyzer bots when `filter.bot` is `true` (ignored when `filter.bot` is `false`) |
 
-Cards are ranked in priority order: `character | series` in `card.txt` first, `series` in `card.txt` second, `filter.wishlist` third (highest wishlist first), and `filter.print` fourth (lowest print first, only when `filter.bot` is `false`). Each account grabs only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
+Cards are ranked in priority order: `character | series` in `card.txt` first, `series` in `card.txt` second, `filter.wishlist` third (highest wishlist first), and print fourth (`filter.rare_print` with `single` > `low` > `mid` when `filter.bot` is `true`, or `filter.print` with lowest print first when `filter.bot` is `false`). Each account grabs cards only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
 
 </details>
 <details>
