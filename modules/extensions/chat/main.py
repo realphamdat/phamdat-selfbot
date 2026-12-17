@@ -252,7 +252,7 @@ class ChatAccount:
 
             if response.status_code in (200, 201):
                 preview = content if len(content) <= 72 else f'{content[:69].rstrip()}...'
-                self.logger.info(f'Sent to {channel_id}: {preview}')
+                self.logger.debug(f'Sent to {channel_id}: {preview}')
                 return 'sent'
 
             try:
