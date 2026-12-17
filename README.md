@@ -118,7 +118,7 @@ Everything lives in the `data/` folder, split into `data/bots/` and `data/extens
 | OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
 | PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
 | Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, analyzer-bot/OCR card selection, grab, seasonal event items, daily and vote |
-| Chat | Extension | `data/extensions/chat/*.txt` | Multi-account continuous chat rotation across channels using lines from `assets/messages.txt` |
+| Chat | Extension | `data/extensions/chat/*.txt` | Multi-account realistic chat simulation across channels (send, reply, react, edit, delete) using lines from `assets/messages.txt` |
 | Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
 | Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
 
@@ -150,7 +150,7 @@ Plain-text files take one entry per line, and `#` starts a comment.
 **Rules to know**
 
 - A key you leave out keeps its **default** value. A minimal account is just `"YOUR_TOKEN": {"channel": {"ids": [123456789]}}`.
-- Use a **list** to allow several IDs (`ids`). Use a plain number for a single channel ID (`channel`).
+- Channel lists (`ids`, `channel`) take one or more channel IDs inside `[ ]`.
 - `data/settings.json` is **global** and is not keyed by token. `data/caches.json` is managed by the tool - do not edit it.
 
 </details>
@@ -322,7 +322,7 @@ Coordinates accounts from `data/bots/karuta/tokens.txt` to sync cooldowns via `k
 | `daily` | Boolean | `true` | Claim `k!daily` via the `🧠 Quiz` button and submit a quiz answer |
 | `grab` | Boolean | `true` | Enable card grabbing |
 | `event` | Boolean | `true` | Grab seasonal event items spawned on player and server drops (no grab cooldown) |
-| `channel` | Number | `0` | Channel ID where accounts run Karuta commands and watch drops |
+| `channel` | List | `[]` | Channel IDs where accounts run Karuta commands and watch drops |
 | `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
 | `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
 | `filter.bot` | Boolean | `false` | Parse drop analysis replies from `CardCompanion`, `Karibbit` and `Queen's Right Leg` instead of running OCR and `k!lu` |
@@ -336,7 +336,7 @@ Cards are ranked in priority order: `character | series` in `cards.txt` first, `
 <details>
 <summary><b>Chat</b> - Extension - <code>data/extensions/chat/</code></summary>
 
-Rotates accounts in `data/extensions/chat/tokens.txt` to continuously send random messages from `assets/messages.txt` into every channel listed in `data/extensions/chat/channels.txt` over HTTP without opening a gateway connection. `modules/extensions/chat/main.py` can also be run standalone.
+Connects accounts in `data/extensions/chat/tokens.txt` and simulates live conversations across every channel in `data/extensions/chat/channels.txt` using lines from `assets/messages.txt` - typing, sending, replying, adding or removing emoji reactions, editing and deleting recent messages. `modules/extensions/chat/main.py` can also be run standalone.
 
 | File | Format | Purpose |
 |------|--------|---------|

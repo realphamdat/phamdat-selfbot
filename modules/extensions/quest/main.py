@@ -24,7 +24,6 @@ ACHIEVEMENT_BYPASS = False
 VIDEO_WORKERS = 2
 GAME_WORKERS = 1
 EXCLUDED_QUESTS = set()
-PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
 
 USER_AGENT = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -71,7 +70,7 @@ def read_tokens():
             return list(dict.fromkeys(
                 stripped
                 for line in handle
-                if (stripped := line.strip()) and not stripped.startswith('#') and stripped not in PLACEHOLDER_TOKENS
+                if (stripped := line.strip()) and not stripped.startswith('#')
             ))
     return []
 

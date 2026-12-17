@@ -32,19 +32,30 @@ class KarutaClient(discord.Client):
         self.logger = None
         self._tasks = []
         self._on_ready_done = False
+        self._inaccessible_channels = set()
+        self._unwritable_channels = set()
 
     def can_run(self):
         return self.macro_enabled and not self.paused and not self.is_blocked and self.user is not None
+
+    def reset_channel_cache(self):
+        self._inaccessible_channels.clear()
+        self._unwritable_channels.clear()
 
     async def resolve_channel(self, channel_id):
         if not channel_id:
             return None
         target_id = int(channel_id)
+        if target_id in self._inaccessible_channels:
+            return None
         channel = self.get_channel(target_id)
         if channel is not None:
             return channel
         try:
             return await self.fetch_channel(target_id)
+        except (discord.NotFound, discord.Forbidden):
+            self._inaccessible_channels.add(target_id)
+            return None
         except Exception:
             return None
 
@@ -61,6 +72,7 @@ class KarutaClient(discord.Client):
             self.logger = get_logger(f'karuta.{self.user.name}')
 
         if self._on_ready_done:
+            self.reset_channel_cache()
             self.logger.info('Reconnected')
             return
 

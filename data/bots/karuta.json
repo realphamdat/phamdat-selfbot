@@ -5,7 +5,7 @@
     "grab": true,
     "event": true,
 
-    "channel": 0,
+    "channel": [],
 
     "drop": {
         "enabled": true,

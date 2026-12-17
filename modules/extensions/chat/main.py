@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import logging
 import os
 import random
@@ -6,14 +7,22 @@ import threading
 import time
 
 import discord
+import emoji
 
 logger = logging.getLogger('chat')
 
+INVISIBLE_CHARS = ('ㅤ', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff')
+REACTION_EMOJIS = tuple(
+    value for value, data in emoji.EMOJI_DATA.items()
+    if data['status'] == emoji.STATUS['fully_qualified']
+)
 MAX_ATTEMPTS = 3
-MULTI_TURN_DELAY = (2.5, 4.5)
-SOLO_TURN_DELAY = (4.0, 6.5)
-ACCOUNT_MIN_GAP = (1.8, 3.0)
-PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
+HISTORY_LIMIT = 30
+MULTI_TURN_DELAY = (2.0, 4.0)
+SOLO_TURN_DELAY = (3.5, 6.0)
+SIDE_ACTION_DELAY = (0.9, 1.9)
+TYPING_DURATION = (0.6, 1.5)
+ACCOUNT_MIN_GAP = (1.5, 2.6)
 
 
 def format_duration(seconds):
@@ -30,6 +39,10 @@ def format_duration(seconds):
     return ' '.join(parts)
 
 
+def _preview(content):
+    return content if len(content) <= 72 else f'{content[:69].rstrip()}...'
+
+
 def read_config_lines(*paths):
     for path in paths:
         if not os.path.isfile(path):
@@ -44,13 +57,12 @@ def read_config_lines(*paths):
 
 
 def read_tokens():
-    lines = read_config_lines('data/extensions/chat/tokens.txt', 'tokens.txt')
-    return list(dict.fromkeys(line for line in lines if line not in PLACEHOLDER_TOKENS))
+    return list(dict.fromkeys(read_config_lines('data/extensions/chat/tokens.txt', 'tokens.txt')))
 
 
 def read_channels():
     lines = read_config_lines('data/extensions/chat/channels.txt', 'channels.txt')
-    return list(dict.fromkeys(line for line in lines if line.isdigit()))
+    return [int(line) for line in dict.fromkeys(lines) if line.isdigit() and int(line) > 0]
 
 
 def read_messages():
@@ -62,6 +74,16 @@ def read_messages():
     return []
 
 
+async def sleep_or_stop(async_stop, seconds):
+    if seconds <= 0:
+        return async_stop.is_set()
+    try:
+        await asyncio.wait_for(async_stop.wait(), timeout=seconds)
+        return True
+    except asyncio.TimeoutError:
+        return False
+
+
 class MessageDeck:
     def __init__(self, messages):
         self._source = tuple(messages)
@@ -69,13 +91,24 @@ class MessageDeck:
         self._last_message = None
         self._lock = threading.Lock()
 
-    def next_message(self):
+    def _refill(self):
+        self._deck = list(self._source)
+        random.shuffle(self._deck)
+        if len(self._deck) > 1 and self._deck[-1] == self._last_message:
+            swap_index = random.randrange(len(self._deck) - 1)
+            self._deck[-1], self._deck[swap_index] = self._deck[swap_index], self._deck[-1]
+
+    def next_message(self, exclude=None):
         with self._lock:
             if not self._deck:
-                self._deck = list(self._source)
-                random.shuffle(self._deck)
-                if len(self._deck) > 1 and self._deck[-1] == self._last_message:
-                    swap_index = random.randrange(len(self._deck) - 1)
+                self._refill()
+            if exclude is not None and len(self._source) > 1 and self._deck[-1] == exclude:
+                alternatives = [index for index, item in enumerate(self._deck) if item != exclude]
+                if not alternatives:
+                    self._refill()
+                    alternatives = [index for index, item in enumerate(self._deck) if item != exclude]
+                if alternatives:
+                    swap_index = random.choice(alternatives)
                     self._deck[-1], self._deck[swap_index] = self._deck[swap_index], self._deck[-1]
             selected = self._deck.pop()
             self._last_message = selected
@@ -86,137 +119,257 @@ class ChatAccount(discord.Client):
     def __init__(self, index):
         super().__init__(chunk_guilds_at_startup=False)
         self.index = index
-        self.user_id = None
-        self.username = None
         self.logger = logger
         self.disabled = False
         self.ready = False
         self.ready_event = asyncio.Event()
 
-        self._send_lock = asyncio.Lock()
-        self._next_send_at = 0.0
+        self._action_lock = asyncio.Lock()
+        self._next_action_at = 0.0
         self._channel_ready_at = {}
+        self._inaccessible_channels = set()
+        self._no_reaction_channels = set()
 
     async def on_ready(self):
         if self.ready:
+            self._inaccessible_channels.clear()
+            self._no_reaction_channels.clear()
             self.logger.info('Reconnected')
             return
         self.ready = True
-        self.user_id = str(self.user.id)
-        self.username = self.user.name
-        self.logger = logging.getLogger(f'chat.{self.username}')
+        self.logger = logging.getLogger(f'chat.{self.user.name}')
         self.logger.info('Ready')
         self.ready_event.set()
 
+    async def close(self):
+        task = self._connection._ready_task
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        await super().close()
+        self._connection.subscriptions._cancel()
+
     def ready_at(self, channel_id):
-        return max(self._next_send_at, self._channel_ready_at.get(channel_id, 0.0))
+        return max(self._next_action_at, self._channel_ready_at.get(channel_id, 0.0))
 
     def _set_global_delay(self, seconds):
         target = time.time() + seconds
-        if target > self._next_send_at:
-            self._next_send_at = target
+        if target > self._next_action_at:
+            self._next_action_at = target
 
     def _set_channel_delay(self, channel_id, seconds):
         target = time.time() + seconds
         if target > self._channel_ready_at.get(channel_id, 0.0):
             self._channel_ready_at[channel_id] = target
 
-    async def send_message(self, channel_id, content, stop_event):
+    async def resolve_channel(self, channel_id):
+        if channel_id in self._inaccessible_channels:
+            return None
+        channel = self.get_channel(channel_id)
+        if channel is not None:
+            return channel
+        try:
+            return await self.fetch_channel(channel_id)
+        except discord.NotFound:
+            self._inaccessible_channels.add(channel_id)
+            return None
+        except discord.Forbidden:
+            self._inaccessible_channels.add(channel_id)
+            return None
+
+    async def _execute(self, channel_id, operation, async_stop, reaction_only=False):
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if stop_event.is_set():
-                return 'stopped'
+            if async_stop.is_set():
+                return 'stopped', None
             if self.disabled:
-                return 'account_disabled'
+                return 'account_disabled', None
 
             wait = self.ready_at(channel_id) - time.time()
-            if wait > 0 and await wait_for_stop(stop_event, wait):
-                return 'stopped'
+            if wait > 0 and await sleep_or_stop(async_stop, wait):
+                return 'stopped', None
 
-            async with self._send_lock:
-                if stop_event.is_set():
-                    return 'stopped'
+            async with self._action_lock:
+                if async_stop.is_set():
+                    return 'stopped', None
                 if self.disabled:
-                    return 'account_disabled'
+                    return 'account_disabled', None
                 gap_wait = self.ready_at(channel_id) - time.time()
-                if gap_wait > 0 and await wait_for_stop(stop_event, gap_wait):
-                    return 'stopped'
+                if gap_wait > 0 and await sleep_or_stop(async_stop, gap_wait):
+                    return 'stopped', None
                 self._set_global_delay(random.uniform(*ACCOUNT_MIN_GAP))
+
                 try:
-                    channel = self.get_channel(int(channel_id))
-                    if channel is None:
-                        channel = await self.fetch_channel(int(channel_id))
-                    await channel.send("ㅤ" + content)
-                except discord.NotFound:
-                    return 'channel_not_found'
-                except discord.Forbidden:
-                    self.logger.warning(f'Cannot access channel {channel_id}, skipping channel')
-                    return 'forbidden'
+                    result = await operation()
+                    return 'ok', result
                 except discord.RateLimited as error:
-                    delay = error.retry_after
-                    self._set_channel_delay(channel_id, delay)
-                    self.logger.warning(f'Rate limited in channel {channel_id}, waiting {format_duration(delay)}')
-                    return 'throttled'
-                except discord.HTTPException as error:
-                    if error.status == 401 or (error.status == 403 and error.code in (40002, 40003)):
+                    self._set_channel_delay(channel_id, error.retry_after)
+                    self.logger.warning(
+                        f'Rate limited in channel {channel_id}, waiting {format_duration(error.retry_after)}'
+                    )
+                    return 'throttled', None
+                except discord.NotFound as error:
+                    if error.code == 10008:
+                        return 'message_not_found', None
+                    self._inaccessible_channels.add(channel_id)
+                    return 'channel_not_found', None
+                except discord.Forbidden as error:
+                    if error.code in (40001, 40002, 40003):
                         self.disabled = True
-                        self.logger.error(
-                            f'Account unauthorized or restricted (HTTP {error.status}), disabling'
-                        )
-                        return 'account_disabled'
+                        self.logger.error(f'Account restricted ({error.code}), disabling')
+                        return 'account_disabled', None
+                    if reaction_only:
+                        if error.code != 90001:
+                            self._no_reaction_channels.add(channel_id)
+                        return 'reaction_blocked', None
+                    self._inaccessible_channels.add(channel_id)
+                    self.logger.warning(f'Cannot access channel {channel_id}, skipping channel')
+                    return 'forbidden', None
+                except discord.HTTPException as error:
+                    if error.status == 401 or (error.status == 403 and error.code in (40001, 40002, 40003)):
+                        self.disabled = True
+                        self.logger.error(f'Account unauthorized (HTTP {error.status}), disabling')
+                        return 'account_disabled', None
+                    if error.status == 400 and error.code == 50035:
+                        return 'invalid_target', None
                     if error.status == 429:
-                        retry_after = float(error.json.get('retry_after') or (2 ** (attempt - 1)))
-                        if error.code == 20016:
+                        retry_after = float(getattr(error, 'retry_after', None) or (2 ** (attempt - 1)))
+                        if error.code in (20016, 20028):
                             self._set_channel_delay(channel_id, retry_after + 0.5)
                             self.logger.debug(
                                 f'Channel {channel_id} slowmode ({format_duration(retry_after)})'
                             )
-                            return 'slowmode'
+                            return 'slowmode', None
                         self._set_channel_delay(channel_id, retry_after)
-                        return 'throttled'
-                    if error.status == 408 or error.status >= 500:
-                        if attempt < MAX_ATTEMPTS:
-                            delay = (2 ** (attempt - 1)) + random.uniform(0.2, 0.8)
-                            self.logger.warning(
-                                f'Server error (HTTP {error.status}) in channel {channel_id}, '
-                                f'retry {attempt}/{MAX_ATTEMPTS} in {format_duration(delay)}'
-                            )
-                            if await wait_for_stop(stop_event, delay):
-                                return 'stopped'
-                            continue
-                    self.logger.warning(f'Failed to send in channel {channel_id} (HTTP {error.status})')
-                    return 'failed'
+                        return 'throttled', None
+                    if (error.status == 408 or error.status >= 500) and attempt < MAX_ATTEMPTS:
+                        delay = (2 ** (attempt - 1)) + random.uniform(0.2, 0.8)
+                        self.logger.warning(
+                            f'Server error (HTTP {error.status}) in channel {channel_id}, '
+                            f'retry {attempt}/{MAX_ATTEMPTS} in {format_duration(delay)}'
+                        )
+                        if await sleep_or_stop(async_stop, delay):
+                            return 'stopped', None
+                        continue
+                    self.logger.warning(f'Action failed in channel {channel_id} (HTTP {error.status})')
+                    return 'failed', None
                 except Exception as error:
                     if attempt >= MAX_ATTEMPTS:
                         self.logger.warning(f'Network error in channel {channel_id}: {error}')
-                        return 'failed'
+                        return 'failed', None
                     delay = (2 ** (attempt - 1)) + random.uniform(0.2, 0.8)
                     self.logger.warning(
-                        f'Send error in channel {channel_id} ({error}), '
+                        f'Action error in channel {channel_id} ({error}), '
                         f'retry {attempt}/{MAX_ATTEMPTS} in {format_duration(delay)}'
                     )
-                    if await wait_for_stop(stop_event, delay):
-                        return 'stopped'
-                    continue
+                    if await sleep_or_stop(async_stop, delay):
+                        return 'stopped', None
+        return 'failed', None
 
-            preview = content if len(content) <= 72 else f'{content[:69].rstrip()}...'
-            self.logger.debug(f'Sent to {channel_id}: {preview}')
-            return 'sent'
+    async def send_chat(self, channel_id, content, async_stop, reply_message_id=None):
+        content = random.choice(INVISIBLE_CHARS) + content
+        channel = await self.resolve_channel(channel_id)
+        if channel is None:
+            return 'forbidden', None
 
-        return 'failed'
+        if random.random() < 0.6 and self.ready_at(channel_id) <= time.time():
+            try:
+                async with channel.typing():
+                    if await sleep_or_stop(async_stop, random.uniform(*TYPING_DURATION)):
+                        return 'stopped', None
+            except Exception:
+                pass
+
+        if reply_message_id is not None:
+            mention_author = random.random() < 0.35
+            partial = channel.get_partial_message(reply_message_id)
+            status, sent = await self._execute(
+                channel_id,
+                lambda: partial.reply(content, mention_author=mention_author),
+                async_stop,
+            )
+            if status == 'ok':
+                self.logger.debug(f'Replied in {channel_id}: {_preview(content)}')
+                return 'sent', sent
+            if status not in ('invalid_target', 'message_not_found'):
+                return status, None
+
+        status, sent = await self._execute(channel_id, lambda: channel.send(content), async_stop)
+        if status == 'ok':
+            self.logger.debug(f'Sent to {channel_id}: {_preview(content)}')
+            return 'sent', sent
+        return status, None
+
+    async def edit_chat(self, channel_id, message_id, new_content, async_stop):
+        new_content = random.choice(INVISIBLE_CHARS) + new_content
+        channel = await self.resolve_channel(channel_id)
+        if channel is None:
+            return 'forbidden'
+        partial = channel.get_partial_message(message_id)
+        status, _ = await self._execute(
+            channel_id,
+            lambda: partial.edit(content=new_content),
+            async_stop,
+        )
+        if status == 'ok':
+            self.logger.debug(f'Edited message in {channel_id}: {_preview(new_content)}')
+        return status
+
+    async def delete_chat(self, channel_id, message_id, async_stop):
+        channel = await self.resolve_channel(channel_id)
+        if channel is None:
+            return 'forbidden'
+        partial = channel.get_partial_message(message_id)
+        status, _ = await self._execute(channel_id, partial.delete, async_stop)
+        if status == 'ok':
+            self.logger.debug(f'Deleted message in {channel_id}')
+        return status
+
+    async def add_chat_reaction(self, channel_id, message_id, emoji, async_stop):
+        channel = await self.resolve_channel(channel_id)
+        if channel is None:
+            return 'forbidden'
+        partial = channel.get_partial_message(message_id)
+        status, _ = await self._execute(
+            channel_id,
+            lambda: partial.add_reaction(emoji),
+            async_stop,
+            reaction_only=True,
+        )
+        if status == 'ok':
+            self.logger.debug(f'Reacted {emoji} in {channel_id}')
+        return status
+
+    async def remove_chat_reaction(self, channel_id, message_id, emoji, async_stop):
+        if self.user is None:
+            return 'failed'
+        channel = await self.resolve_channel(channel_id)
+        if channel is None:
+            return 'forbidden'
+        partial = channel.get_partial_message(message_id)
+        status, _ = await self._execute(
+            channel_id,
+            lambda: partial.remove_reaction(emoji, self.user),
+            async_stop,
+            reaction_only=True,
+        )
+        if status == 'ok':
+            self.logger.debug(f'Removed reaction {emoji} in {channel_id}')
+        return status
 
 
-async def wait_for_stop(stop_event, seconds):
-    deadline = time.time() + max(0.0, seconds)
-    while not stop_event.is_set():
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            return False
-        await asyncio.sleep(min(remaining, 0.25))
-    return True
-
-
-async def _pick_next_speaker(deck, members, last_speaker, channel_id, stop_event):
+async def _pick_next_speaker(deck, members, last_speaker, channel_id, async_stop):
     now = time.time()
+    if (
+        len(members) > 1
+        and last_speaker in members
+        and last_speaker.ready_at(channel_id) <= now
+        and random.random() < 0.12
+    ):
+        return last_speaker
+
     preferred = [account for account in deck if len(members) == 1 or account is not last_speaker] or list(deck)
     ready_now = next((account for account in preferred if account.ready_at(channel_id) <= now), None)
     if ready_now is not None:
@@ -225,25 +378,152 @@ async def _pick_next_speaker(deck, members, last_speaker, channel_id, stop_event
 
     soonest = min(preferred, key=lambda account: account.ready_at(channel_id))
     wait = soonest.ready_at(channel_id) - now
-    if wait > 0 and await wait_for_stop(stop_event, wait):
+    if wait > 0 and await sleep_or_stop(async_stop, wait):
         return None
     deck.remove(soonest)
     return soonest
 
 
-async def run_channel(channel_id, accounts, message_deck, stop_event):
-    if await wait_for_stop(stop_event, random.uniform(0.2, 1.5)):
+def _pick_reply_entry(history, speaker, solo):
+    if not history:
+        return None
+    probability = 0.15 if solo else 0.35
+    if random.random() >= probability:
+        return None
+    recent = list(history)[-6:]
+    others = [entry for entry in recent if entry['account'] is not speaker]
+    pool = others if others else recent
+    weights = list(range(1, len(pool) + 1))
+    return random.choices(pool, weights=weights, k=1)[0]
+
+
+async def _try_reaction_turn(channel_id, members, history, async_stop):
+    if not history:
+        return None
+    now = time.time()
+    reactors = [
+        account for account in members
+        if channel_id not in account._no_reaction_channels and account.ready_at(channel_id) <= now + 0.5
+    ]
+    if not reactors:
+        return None
+
+    recent = list(history)[-8:]
+    if random.random() < 0.15:
+        removable = [
+            (entry, account, emoji)
+            for entry in recent
+            for account in reactors
+            for owner_index, emoji in entry['reactions']
+            if owner_index == account.index
+        ]
+        if removable:
+            entry, reactor, emoji = random.choice(removable)
+            status = await reactor.remove_chat_reaction(channel_id, entry['message_id'], emoji, async_stop)
+            if status == 'ok':
+                entry['reactions'].discard((reactor.index, emoji))
+            elif status == 'message_not_found' and entry in history:
+                history.remove(entry)
+            return status
+
+    candidates = list(recent)
+    random.shuffle(candidates)
+    for entry in candidates:
+        preferred = [account for account in reactors if account is not entry['account']] or reactors
+        reactor = random.choice(preferred)
+        available_emojis = [
+            emoji for emoji in REACTION_EMOJIS
+            if (reactor.index, emoji) not in entry['reactions']
+        ]
+        if not available_emojis:
+            continue
+        emoji = random.choice(available_emojis)
+        status = await reactor.add_chat_reaction(channel_id, entry['message_id'], emoji, async_stop)
+        if status == 'ok':
+            entry['reactions'].add((reactor.index, emoji))
+        elif status == 'message_not_found' and entry in history:
+            history.remove(entry)
+        return status
+    return None
+
+
+async def _try_edit_turn(channel_id, members, history, message_deck, async_stop):
+    now = time.time()
+    editable = [
+        entry for entry in list(history)[-6:]
+        if not entry['edited']
+        and entry['account'] in members
+        and entry['account'].ready_at(channel_id) <= now + 0.5
+    ]
+    if not editable:
+        return None
+
+    entry = random.choice(editable)
+    new_content = message_deck.next_message(exclude=entry['content'])
+    status = await entry['account'].edit_chat(
+        channel_id, entry['message_id'], new_content, async_stop
+    )
+    if status == 'ok':
+        entry['content'] = new_content
+        entry['edited'] = True
+    elif status == 'message_not_found' and entry in history:
+        history.remove(entry)
+    return status
+
+
+async def _try_delete_turn(channel_id, members, history, async_stop):
+    if len(history) < 3:
+        return None
+    now = time.time()
+    deletable = [
+        entry for entry in list(history)[-6:]
+        if entry['account'] in members and entry['account'].ready_at(channel_id) <= now + 0.5
+    ]
+    if not deletable:
+        return None
+
+    entry = random.choice(deletable)
+    if entry in history:
+        history.remove(entry)
+    return await entry['account'].delete_chat(channel_id, entry['message_id'], async_stop)
+
+
+async def run_channel(channel_id, accounts, message_deck, async_stop):
+    if await sleep_or_stop(async_stop, random.uniform(0.2, 1.5)):
         return
 
     members = list(accounts)
     deck = []
+    history = collections.deque(maxlen=HISTORY_LIMIT)
     last_speaker = None
 
-    while not stop_event.is_set():
-        members = [account for account in members if not account.disabled]
+    while not async_stop.is_set():
+        members = [
+            account for account in members
+            if not account.disabled and channel_id not in account._inaccessible_channels
+        ]
         if not members:
             logger.warning(f'No active accounts remaining for channel {channel_id}')
             return
+
+        roll = random.random()
+        side_status = None
+        if roll < 0.14:
+            side_status = await _try_reaction_turn(channel_id, members, history, async_stop)
+        elif roll < 0.22:
+            side_status = await _try_edit_turn(channel_id, members, history, message_deck, async_stop)
+        elif roll < 0.28:
+            side_status = await _try_delete_turn(channel_id, members, history, async_stop)
+
+        if side_status is not None:
+            if side_status == 'stopped':
+                return
+            if side_status == 'channel_not_found':
+                logger.error(f'Channel {channel_id} not found, stopping channel worker')
+                return
+            if await sleep_or_stop(async_stop, random.uniform(*SIDE_ACTION_DELAY)):
+                return
+            continue
 
         deck = [account for account in deck if account in members]
         if not deck:
@@ -253,35 +533,45 @@ async def run_channel(channel_id, accounts, message_deck, stop_event):
                 swap_index = random.randrange(1, len(deck))
                 deck[0], deck[swap_index] = deck[swap_index], deck[0]
 
-        speaker = await _pick_next_speaker(deck, members, last_speaker, channel_id, stop_event)
-        if speaker is None or stop_event.is_set():
+        speaker = await _pick_next_speaker(deck, members, last_speaker, channel_id, async_stop)
+        if speaker is None or async_stop.is_set():
             return
         if speaker.disabled:
             continue
 
-        outcome = await speaker.send_message(channel_id, message_deck.next_message(), stop_event)
+        reply_entry = _pick_reply_entry(history, speaker, solo=(len(members) == 1))
+        reply_message_id = reply_entry['message_id'] if reply_entry is not None else None
+        content = message_deck.next_message()
+        outcome, sent_message = await speaker.send_chat(
+            channel_id, content, async_stop, reply_message_id=reply_message_id
+        )
+
         if outcome == 'stopped':
             return
         if outcome == 'channel_not_found':
             logger.error(f'Channel {channel_id} not found, stopping channel worker')
             return
-        if outcome == 'forbidden':
-            if speaker in members:
-                members.remove(speaker)
-            continue
-        if outcome == 'account_disabled':
+        if outcome in ('forbidden', 'account_disabled'):
             continue
         if outcome == 'slowmode':
-            if len(members) > 1 and await wait_for_stop(stop_event, random.uniform(0.5, 1.2)):
+            if len(members) > 1 and await sleep_or_stop(async_stop, random.uniform(0.5, 1.2)):
                 return
             continue
         if outcome == 'sent':
             last_speaker = speaker
+            if sent_message is not None:
+                history.append({
+                    'message_id': sent_message.id,
+                    'account': speaker,
+                    'content': content,
+                    'edited': False,
+                    'reactions': set(),
+                })
             delay_bounds = MULTI_TURN_DELAY if len(members) > 1 else SOLO_TURN_DELAY
-            if await wait_for_stop(stop_event, random.uniform(*delay_bounds)):
+            if await sleep_or_stop(async_stop, random.uniform(*delay_bounds)):
                 return
             continue
-        if await wait_for_stop(stop_event, random.uniform(2.0, 4.0)):
+        if await sleep_or_stop(async_stop, random.uniform(2.0, 4.0)):
             return
 
 
@@ -312,9 +602,28 @@ async def _close_account(account):
         logger.exception(f'Account #{account.index} failed to close client')
 
 
-async def _wait_for_stop(stop_event):
+async def _bridge_stop(stop_event, async_stop):
     while not stop_event.is_set():
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.2)
+    async_stop.set()
+
+
+async def _await_or_stop(tasks, async_stop):
+    if not tasks:
+        return
+    group = asyncio.gather(*tasks, return_exceptions=True)
+    stop_waiter = asyncio.create_task(async_stop.wait(), name='chat_stop_waiter')
+    try:
+        done, _ = await asyncio.wait((group, stop_waiter), return_when=asyncio.FIRST_COMPLETED)
+        if stop_waiter in done and not group.done():
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        if not stop_waiter.done():
+            stop_waiter.cancel()
+            await asyncio.gather(stop_waiter, return_exceptions=True)
 
 
 async def _main_async(stop_event):
@@ -333,70 +642,49 @@ async def _main_async(stop_event):
         return
 
     logger.info(f'Connecting {len(tokens)} account(s) across {len(channels)} channel(s)')
+    async_stop = asyncio.Event()
+    bridge_task = asyncio.create_task(_bridge_stop(stop_event, async_stop), name='chat_stop_bridge')
     candidates = [ChatAccount(index) for index in range(1, len(tokens) + 1)]
     connect_tasks = [
         asyncio.create_task(_connect_account(account, token, index), name=f'chat_account_{index}')
         for index, (account, token) in enumerate(zip(candidates, tokens), 1)
     ]
-    try:
-        ready_group = asyncio.gather(*(account.ready_event.wait() for account in candidates))
-        stop_task = asyncio.create_task(_wait_for_stop(stop_event), name='chat_stop')
-        done, _ = await asyncio.wait((ready_group, stop_task), return_when=asyncio.FIRST_COMPLETED)
 
-        if stop_task in done:
-            ready_group.cancel()
-            try:
-                await ready_group
-            except asyncio.CancelledError:
-                pass
-            for task in connect_tasks:
-                task.cancel()
+    try:
+        ready_tasks = [
+            asyncio.create_task(account.ready_event.wait(), name=f'chat_ready_{account.index}')
+            for account in candidates
+        ]
+        await _await_or_stop(ready_tasks, async_stop)
+        if async_stop.is_set():
             return
 
-        stop_task.cancel()
-        try:
-            await stop_task
-        except asyncio.CancelledError:
-            pass
-
-        accounts = [account for account in candidates if account.ready]
-        if not accounts or stop_event.is_set():
+        accounts = [account for account in candidates if account.ready and not account.disabled]
+        if not accounts:
             return
 
         message_deck = MessageDeck(messages)
         channel_tasks = [
             asyncio.create_task(
-                run_channel(channel_id, accounts, message_deck, stop_event),
+                run_channel(channel_id, accounts, message_deck, async_stop),
                 name=f'chat_channel_{channel_id}',
             )
             for channel_id in channels
         ]
-        channel_group = asyncio.gather(*channel_tasks)
-        stop_task = asyncio.create_task(_wait_for_stop(stop_event), name='chat_stop')
-        done, _ = await asyncio.wait((channel_group, stop_task), return_when=asyncio.FIRST_COMPLETED)
-
-        if stop_task in done:
-            channel_group.cancel()
-            try:
-                await channel_group
-            except asyncio.CancelledError:
-                pass
-        else:
-            stop_task.cancel()
-            try:
-                await stop_task
-            except asyncio.CancelledError:
-                pass
-            try:
-                await channel_group
-            except Exception:
-                logger.exception('Chat channel worker failed')
+        await _await_or_stop(channel_tasks, async_stop)
     finally:
+        async_stop.set()
+        if not bridge_task.done():
+            bridge_task.cancel()
+        await asyncio.gather(bridge_task, return_exceptions=True)
         await asyncio.gather(*(
             _close_account(account)
             for account in candidates
             if not account.is_closed()
         ))
+        for task in connect_tasks:
+            if not task.done():
+                task.cancel()
         await asyncio.gather(*connect_tasks, return_exceptions=True)
 
 

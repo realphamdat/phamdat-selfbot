@@ -13,8 +13,6 @@ from modules.utils.logger import get_logger
 
 logger = get_logger('owo')
 
-PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
-
 loop = None
 thread = None
 clients = []
@@ -28,7 +26,7 @@ def _raw_accounts():
     return {
         token: config
         for token, config in raw.items()
-        if token and token not in PLACEHOLDER_TOKENS and isinstance(config, dict)
+        if token and token != 'token' and isinstance(config, dict)
     }
 
 

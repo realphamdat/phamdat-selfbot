@@ -8,7 +8,6 @@ from modules.utils.logger import format_duration
 
 logger = logging.getLogger('topgg')
 
-PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
 RETRY_MIN = 600
 RETRY_MAX = 1200
 
@@ -22,7 +21,7 @@ def read_entries():
                 if not stripped or stripped.startswith('#'):
                     continue
                 parts = stripped.split()
-                if len(parts) >= 2 and parts[0] not in PLACEHOLDER_TOKENS and parts[1].isdigit():
+                if len(parts) >= 2 and parts[1].isdigit():
                     entries.append((parts[0], parts[1]))
     except FileNotFoundError:
         return []

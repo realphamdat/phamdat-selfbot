@@ -38,6 +38,8 @@ class Coordinator:
     def __init__(self, clients, config):
         self.clients = clients
         self.config = config
+        self.channel_ids = Coordinator._parse_channel_ids(config)
+        self.channel_set = frozenset(self.channel_ids)
         self.card_rules = ocr.parse_card_rules(read_lines('data/bots/karuta/cards.txt'))
 
         self._seen_drops = collections.deque(maxlen=300)
@@ -54,18 +56,37 @@ class Coordinator:
         self._reply_to_drop = collections.OrderedDict()
         self._claiming = set()
         self._lookup_cache = {}
-        self._command_lock = asyncio.Lock()
-        self._drop_lock = asyncio.Lock()
-        self._pending_drop_messages = 0
+        self._command_locks = collections.defaultdict(asyncio.Lock)
+        self._drop_locks = collections.defaultdict(asyncio.Lock)
+        self._schedule_drop_lock = asyncio.Lock()
+        self._pending_drops = collections.Counter()
+        self._last_channel_id = None
         self._last_drop_user_id = None
         self._last_event_user_id = None
 
+    @staticmethod
+    def _parse_channel_ids(config):
+        raw = (config or {}).get('channel')
+        items = [raw] if isinstance(raw, (int, str)) else (raw if isinstance(raw, list) else ())
+        result = []
+        for item in items:
+            try:
+                channel_id = int(item)
+            except (TypeError, ValueError):
+                continue
+            if channel_id > 0 and channel_id not in result:
+                result.append(channel_id)
+        return tuple(result)
+
     def reload_filters(self, config):
         self.config = config
+        self.channel_ids = Coordinator._parse_channel_ids(config)
+        self.channel_set = frozenset(self.channel_ids)
         self.card_rules = ocr.parse_card_rules(read_lines('data/bots/karuta/cards.txt'))
         for client in self.clients:
             client.config = config
             client.prefix = config['prefix']
+            client.reset_channel_cache()
 
     def stop(self):
         self._claiming.clear()
@@ -73,6 +94,7 @@ class Coordinator:
         self._karuta_reactions.clear()
         self._analysis_cards.clear()
         self._reply_to_drop.clear()
+        self._pending_drops.clear()
         for event_map in (self._reaction_events, self._component_events):
             for waiters in list(event_map.values()):
                 for event in list(waiters):
@@ -80,8 +102,26 @@ class Coordinator:
         for event in list(self._analysis_events.values()):
             event.set()
 
-    def _drop_channel_id(self):
-        return int(self.config.get('channel') or 0)
+    def _rotated_channel_ids(self):
+        if len(self.channel_ids) <= 1 or self._last_channel_id not in self.channel_ids:
+            return self.channel_ids
+        index = self.channel_ids.index(self._last_channel_id)
+        return self.channel_ids[index + 1:] + self.channel_ids[:index + 1]
+
+    async def _pick_command_channel(self, client, avoid_busy=False):
+        if not self.channel_ids:
+            return None
+        ordered = self._rotated_channel_ids()
+        if avoid_busy:
+            ordered = tuple(channel_id for channel_id in ordered if not self._pending_drops[channel_id])
+        for channel_id in ordered:
+            if channel_id in client._unwritable_channels:
+                continue
+            channel = await client.resolve_channel(channel_id)
+            if channel is not None:
+                self._last_channel_id = channel_id
+                return channel
+        return None
 
     def _ready_clients(self):
         return [client for client in self.clients if client.can_run()]
@@ -125,10 +165,15 @@ class Coordinator:
         ]
         return self._next_round_robin_client(ready, self._last_drop_user_id)
 
-    def _pick_event_client(self, dropper):
+    async def _pick_event_client(self, dropper, channel_id):
         if dropper is not None and dropper.can_run():
-            return dropper
-        client = self._next_round_robin_client(self._ready_clients(), self._last_event_user_id)
+            if await dropper.resolve_channel(channel_id) is not None:
+                return dropper
+        accessible = [
+            client for client in self._ready_clients()
+            if await client.resolve_channel(channel_id) is not None
+        ]
+        client = self._next_round_robin_client(accessible, self._last_event_user_id)
         if client is not None and client.user is not None:
             self._last_event_user_id = client.user.id
         return client
@@ -137,13 +182,14 @@ class Coordinator:
         return bool((self.config.get('filter') or {}).get('bot', False))
 
     def _can_drop(self, client):
+        if not self.channel_ids or not self.config.get('drop', {}).get('enabled'):
+            return False
         ocr_required = bool(self.config.get('grab') and not self._uses_bot_filter())
-        return (
-            bool(self.config.get('drop', {}).get('enabled'))
-            and (not ocr_required or ocr.is_ready())
-            and not self._pending_drop_messages
-            and client is self._next_drop_client()
-        )
+        if ocr_required and not ocr.is_ready():
+            return False
+        if all(self._pending_drops[channel_id] > 0 for channel_id in self.channel_ids):
+            return False
+        return client is self._next_drop_client()
 
     @staticmethod
     def _parse_wait_seconds(text):
@@ -243,21 +289,21 @@ class Coordinator:
         return 'daily quiz' in lower or 'answer the following quiz' in lower
 
     async def sync_reminders(self, client):
-        drop_channel_id = self._drop_channel_id()
-        if drop_channel_id <= 0 or not client.can_run():
+        if not self.channel_ids or not client.can_run():
+            return
+        channel = await self._pick_command_channel(client)
+        if channel is None:
             return
 
-        async with self._command_lock:
+        async with self._command_locks[channel.id]:
             if not client.can_run():
                 return
-            channel = await client.resolve_channel(drop_channel_id)
-            if channel is None:
-                return
-
             try:
                 sent = await channel.send(f'{client.prefix}reminders')
                 client.logger.debug(f'Sent {client.prefix}reminders')
             except discord.HTTPException as error:
+                if error.status in (403, 404):
+                    client._unwritable_channels.add(channel.id)
                 client.logger.warning(f'Failed to send reminders (HTTP {error.status})')
                 return
 
@@ -303,24 +349,22 @@ class Coordinator:
                 client.logger.debug(f'Reminders synced ({summary})')
 
     async def try_daily(self, client):
-        if not client.can_run() or not self.config.get('daily') or time.time() < client.cooldown_daily:
+        if not self.channel_ids or not client.can_run() or not self.config.get('daily') or time.time() < client.cooldown_daily:
             return
-        drop_channel_id = self._drop_channel_id()
-        if drop_channel_id <= 0:
+        channel = await self._pick_command_channel(client)
+        if channel is None:
+            client.cooldown_daily = time.time() + 300
             return
 
-        async with self._command_lock:
+        async with self._command_locks[channel.id]:
             if not client.can_run() or not self.config.get('daily') or time.time() < client.cooldown_daily:
                 return
-            channel = await client.resolve_channel(drop_channel_id)
-            if channel is None:
-                client.cooldown_daily = time.time() + 300
-                return
-
             try:
                 sent = await channel.send(f'{client.prefix}daily')
                 client.logger.debug(f'Sent {client.prefix}daily')
             except discord.HTTPException as error:
+                if error.status in (403, 404):
+                    client._unwritable_channels.add(channel.id)
                 client.logger.warning(f'Failed to send daily (HTTP {error.status})')
                 client.cooldown_daily = time.time() + 300
                 return
@@ -431,33 +475,33 @@ class Coordinator:
     async def try_drop(self, client):
         if not self._can_drop(client):
             return
-        drop_channel_id = self._drop_channel_id()
-        if drop_channel_id <= 0:
-            return
 
-        async with self._drop_lock:
+        async with self._schedule_drop_lock:
             if not self._can_drop(client):
                 return
 
-            channel = await client.resolve_channel(drop_channel_id)
+            channel = await self._pick_command_channel(client, avoid_busy=True)
             if channel is None:
-                client.logger.error(f'Drop channel {drop_channel_id} not found')
-                client.cooldown_drop = time.time() + 300
+                if await self._pick_command_channel(client, avoid_busy=False) is None:
+                    client.logger.error('No accessible drop channel found')
+                    client.cooldown_drop = time.time() + 300
                 return
 
             cooldown = self.config.get('drop', {}).get('cooldown') or {'min': 1800, 'max': 3600}
             wait = random.uniform(float(cooldown['min']), float(cooldown['max']))
             client.cooldown_drop = time.time() + wait
 
-            async with self._command_lock:
+            async with self._command_locks[channel.id]:
                 try:
                     await channel.send(f'{client.prefix}d')
                 except discord.HTTPException as error:
+                    if error.status in (403, 404):
+                        client._unwritable_channels.add(channel.id)
                     client.cooldown_drop = time.time() + 60
                     client.logger.warning(f'Failed to send drop command (HTTP {error.status})')
                     return
                 self._last_drop_user_id = client.user.id
-                client.logger.debug(f'Sent {client.prefix}d (next in {format_duration(wait)})')
+                client.logger.debug(f'Sent {client.prefix}d in {channel.id} (next in {format_duration(wait)})')
 
             await asyncio.sleep(random.uniform(2.0, 4.0))
 
@@ -489,8 +533,7 @@ class Coordinator:
             asyncio.create_task(self._grab_event_button(message.id, message.channel.id, button_key, label))
 
     async def handle_karuta_reaction(self, payload):
-        drop_channel_id = self._drop_channel_id()
-        if drop_channel_id > 0 and payload.channel_id != drop_channel_id:
+        if payload.channel_id not in self.channel_set:
             return
 
         emoji_key = Coordinator._emoji_key(payload.emoji)
@@ -531,7 +574,7 @@ class Coordinator:
             return
         self._claimed_event_items.append(claim_key)
 
-        client = self._pick_event_client(drop['dropper'])
+        client = await self._pick_event_client(drop['dropper'], channel_id)
         if client is None:
             return
 
@@ -554,7 +597,7 @@ class Coordinator:
         if drop is None or message_id in self._expired_drops or not self.config.get('event'):
             return
 
-        client = self._pick_event_client(drop['dropper'])
+        client = await self._pick_event_client(drop['dropper'], channel_id)
         if client is None:
             return
 
@@ -595,6 +638,8 @@ class Coordinator:
             client.logger.warning(f'Failed to click event item button (HTTP {error.status})')
 
     async def handle_karuta_edit(self, message):
+        if message.channel.id not in self.channel_set:
+            return
         if 'this drop has expired' in (message.content or '').lower():
             if message.id not in self._expired_drops:
                 self._expired_drops.append(message.id)
@@ -614,10 +659,7 @@ class Coordinator:
                 self._schedule_event_buttons(message)
 
     async def handle_analyzer_message(self, message):
-        if not self.config.get('grab') or not self._uses_bot_filter():
-            return
-        drop_channel_id = self._drop_channel_id()
-        if drop_channel_id > 0 and message.channel.id != drop_channel_id:
+        if not self.config.get('grab') or not self._uses_bot_filter() or message.channel.id not in self.channel_set:
             return
 
         reference = getattr(message, 'reference', None)
@@ -698,6 +740,8 @@ class Coordinator:
             self._analysis_cards.pop(drop_id, None)
 
     async def handle_karuta_message(self, message):
+        if message.channel.id not in self.channel_set:
+            return
         content = message.content or ''
         lower = content.lower()
 
@@ -739,10 +783,6 @@ class Coordinator:
         if 'this drop has expired' in lower or not message.attachments:
             return
 
-        drop_channel_id = self._drop_channel_id()
-        if drop_channel_id > 0 and message.channel.id != drop_channel_id:
-            return
-
         player_drop = re.search(r'<@!?(\d+)>\s+is dropping\s+(\d+)\s+cards', content, re.IGNORECASE)
         server_drop = re.search(r'dropping\s+(\d+)\s+cards\s+since this server is currently active', content, re.IGNORECASE)
         if not player_drop and not server_drop:
@@ -766,19 +806,24 @@ class Coordinator:
             if not self._is_grab_ready(dropper):
                 dropper.logger.debug('Own drop ignored (grab unavailable)')
                 return
-        elif not self._grab_ready_clients():
+        elif not await self._available_grab_accounts(None, message.channel.id):
             logger.debug('Server drop ignored (no grab-ready account)')
             return
 
-        self._pending_drop_messages += 1
+        self._pending_drops[message.channel.id] += 1
         asyncio.create_task(self._process_drop(message, dropper, card_count))
 
     async def _process_drop(self, message, dropper, card_count):
+        channel_id = message.channel.id
         try:
-            async with self._drop_lock:
+            async with self._drop_locks[channel_id]:
                 await self._process_drop_locked(message, dropper, card_count)
         finally:
-            self._pending_drop_messages -= 1
+            remaining = self._pending_drops[channel_id] - 1
+            if remaining > 0:
+                self._pending_drops[channel_id] = remaining
+            else:
+                self._pending_drops.pop(channel_id, None)
 
     @staticmethod
     def _format_card_stats(card):
@@ -801,13 +846,20 @@ class Coordinator:
             parts.append(f"#{card['index'] + 1} {card['name']}{series_part}{stats_part}")
         return ', '.join(parts)
 
-    def _available_grab_accounts(self, dropper):
+    async def _available_grab_accounts(self, dropper, channel_id):
         if dropper is not None:
-            return [dropper] if self._is_grab_ready(dropper) else []
-        return sorted(
+            if not self._is_grab_ready(dropper):
+                return []
+            return [dropper] if await dropper.resolve_channel(channel_id) is not None else []
+        candidates = sorted(
             self._grab_ready_clients(),
             key=lambda client: (-client.cooldown_drop, client.cooldown_grab),
         )
+        accessible = []
+        for client in candidates:
+            if await client.resolve_channel(channel_id) is not None:
+                accessible.append(client)
+        return accessible
 
     async def _collect_ocr_cards(self, message, dropper, card_count, deadline, target_logger, filter_config):
         try:
@@ -832,7 +884,7 @@ class Coordinator:
 
         target_logger.debug(f'OCR parsed: {Coordinator._format_cards(cards)}')
 
-        available_accounts = self._available_grab_accounts(dropper)
+        available_accounts = await self._available_grab_accounts(dropper, message.channel.id)
         if not available_accounts:
             return None
 
@@ -891,7 +943,10 @@ class Coordinator:
             target_logger.info(f'{label} skipped (below filter): {summary}')
             return
 
-        available_accounts = self._available_grab_accounts(dropper)
+        available_accounts = await self._available_grab_accounts(dropper, message.channel.id)
+        if message.id in self._expired_drops or time.monotonic() >= deadline:
+            return
+        available_accounts = [account for account in available_accounts if self._is_grab_ready(account)]
         if not available_accounts:
             target_logger.warning(f'{label} matched, no grab-ready account left: {summary}')
             return
@@ -1030,6 +1085,9 @@ class Coordinator:
             if client is None:
                 return None
 
+            if channel_id in client._unwritable_channels:
+                excluded.add(client.user.id)
+                continue
             channel = await client.resolve_channel(channel_id)
             if channel is None:
                 excluded.add(client.user.id)
@@ -1044,7 +1102,7 @@ class Coordinator:
                         return None
                     continue
 
-            async with self._command_lock:
+            async with self._command_locks[channel_id]:
                 if not client.can_run():
                     continue
                 if message_id is not None and message_id in self._expired_drops:
@@ -1053,6 +1111,7 @@ class Coordinator:
                     sent = await channel.send(f'{client.prefix}lu {query}')
                 except discord.HTTPException as error:
                     if error.status in (403, 404):
+                        client._unwritable_channels.add(channel_id)
                         excluded.add(client.user.id)
                         client.logger.debug(f'Cannot send lookup in channel (HTTP {error.status})')
                         continue

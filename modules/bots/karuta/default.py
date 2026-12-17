@@ -5,7 +5,7 @@ KARUTA_DEFAULT_CONFIG = {
     'grab': True,
     'event': True,
 
-    'channel': 0,
+    'channel': [],
 
     'drop': {
         'enabled': True,
