@@ -3,14 +3,16 @@ import threading
 
 import discord
 
-from modules.utils.data_store import read_json, deep_merge
-from modules.utils import cache
-from modules.utils.logger import get_logger
+from modules.bots.pokemeow.captcha import Captcha
 from modules.bots.pokemeow.client import PokeMeowClient
 from modules.bots.pokemeow.default import POKEMEOW_DEFAULT_CONFIG
-from modules.bots.pokemeow.captcha import Captcha
+from modules.utils import cache
+from modules.utils.data_store import deep_merge, read_json
+from modules.utils.logger import get_logger
 
 logger = get_logger('pokemeow')
+
+PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
 
 loop = None
 thread = None
@@ -24,7 +26,7 @@ def _raw_accounts():
     return {
         token: config
         for token, config in raw.items()
-        if token and token != 'token' and isinstance(config, dict)
+        if token and token not in PLACEHOLDER_TOKENS and isinstance(config, dict)
     }
 
 

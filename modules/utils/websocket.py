@@ -1,9 +1,9 @@
 _socketio = None
 
 
-def set_socketio(sio):
+def set_socketio(socketio):
     global _socketio
-    _socketio = sio
+    _socketio = socketio
 
 
 def emit(event, data, room=None):

@@ -118,6 +118,7 @@ Everything lives in the `data/` folder, split into `data/bots/` and `data/extens
 | OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
 | PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
 | Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, analyzer-bot/OCR card selection, grab, seasonal event items, daily and vote |
+| Chat | Extension | `data/extensions/chat/*.txt` | Multi-account continuous chat rotation across channels using lines from `assets/messages.txt` |
 | Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
 | Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
 
@@ -132,7 +133,7 @@ In `owo.json` and `pokemeow.json`, each top-level key is a Discord account token
 }
 ```
 
-Karuta shares one config in `data/bots/karuta.json` across a pool of accounts listed in `data/bots/karuta/token.txt` (one token per line).
+Karuta shares one config in `data/bots/karuta.json` across a pool of accounts listed in `data/bots/karuta/tokens.txt` (one token per line).
 
 Plain-text files take one entry per line, and `#` starts a comment.
 
@@ -303,14 +304,14 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 <details>
 <summary><b>Karuta</b> - Bot - <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!reminders`, claim `k!daily` (`🧠 Quiz`), vote on top.gg, trigger scheduled `k!d` drops, collect seasonal event drop items, evaluate drops via dedicated analyzer bot parsers (`filter.bot: true`) or local PaddleOCR + `k!lu` (`filter.bot: false`), and route random server drops to accounts with a free grab.
+Coordinates accounts from `data/bots/karuta/tokens.txt` to sync cooldowns via `k!reminders`, claim `k!daily` (`🧠 Quiz`), vote on top.gg, trigger scheduled `k!d` drops, collect seasonal event drop items, evaluate drops via dedicated analyzer bot parsers (`filter.bot: true`) or local PaddleOCR + `k!lu` (`filter.bot: false`), and route random server drops to accounts with a free grab.
 
 **Files inside `data/bots/karuta/`**
 
 | File | Format | Purpose |
 |------|--------|---------|
-| `token.txt` | 1 token per line | Accounts in the Karuta pool |
-| `card.txt` | `character \| series` or `series` per line | Target cards (specific character in a series, or any card in a series) |
+| `tokens.txt` | 1 token per line | Accounts in the Karuta pool |
+| `cards.txt` | `character \| series` or `series` per line | Target cards (specific character in a series, or any card in a series) |
 
 **Config (`data/bots/karuta.json`)**
 
@@ -325,11 +326,22 @@ Coordinates accounts from `data/bots/karuta/token.txt` to sync cooldowns via `k!
 | `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
 | `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
 | `filter.bot` | Boolean | `false` | Parse drop analysis replies from `CardCompanion`, `Karibbit` and `Queen's Right Leg` instead of running OCR and `k!lu` |
-| `filter.wishlist` | Number | `50` | Minimum wishlist count to grab cards outside `card.txt` (`0` disables) |
+| `filter.wishlist` | Number | `50` | Minimum wishlist count to grab cards outside `cards.txt` (`0` disables) |
 | `filter.print` | Number | `100` | Maximum print number (`<=`) to grab when `filter.bot` is `false` (`0` disables; ignored when `filter.bot` is `true`) |
 | `filter.rare_print` | Boolean | `true` | Grab cards flagged with single, low or mid print badges by analyzer bots when `filter.bot` is `true` (ignored when `filter.bot` is `false`) |
 
-Cards are ranked in priority order: `character | series` in `card.txt` first, `series` in `card.txt` second, `filter.wishlist` third (highest wishlist first), and print fourth (`filter.rare_print` with `single` > `low` > `mid` when `filter.bot` is `true`, or `filter.print` with lowest print first when `filter.bot` is `false`). Each account grabs cards only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
+Cards are ranked in priority order: `character | series` in `cards.txt` first, `series` in `cards.txt` second, `filter.wishlist` third (highest wishlist first), and print fourth (`filter.rare_print` with `single` > `low` > `mid` when `filter.bot` is `true`, or `filter.print` with lowest print first when `filter.bot` is `false`). Each account grabs cards only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
+
+</details>
+<details>
+<summary><b>Chat</b> - Extension - <code>data/extensions/chat/</code></summary>
+
+Rotates accounts in `data/extensions/chat/tokens.txt` to continuously send random messages from `assets/messages.txt` into every channel listed in `data/extensions/chat/channels.txt` over HTTP without opening a gateway connection. `modules/extensions/chat/main.py` can also be run standalone.
+
+| File | Format | Purpose |
+|------|--------|---------|
+| `tokens.txt` | 1 token per line | Accounts rotating in the chat pool |
+| `channels.txt` | 1 channel ID per line | Target channels receiving messages |
 
 </details>
 <details>

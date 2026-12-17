@@ -6,10 +6,10 @@ import aiohttp
 import discord
 from PIL import Image
 
-from modules.utils import cache, http, solver, ws
+from modules.bots.owo.oauth import CaptchaSolver
+from modules.utils import cache, http, solver, websocket
 from modules.utils.component import Component
 from modules.utils.onnx import OnnxSolver
-from modules.bots.owo.oauth import CaptchaSolver
 
 HCAPTCHA_PAGE_URL = 'https://owobot.com/captcha'
 HCAPTCHA_SITEKEY = 'a6a1d5ce-612d-472d-8e37-7601408fbc09'
@@ -59,7 +59,7 @@ class Captcha:
             if ('\U0001f6ab' in content or 'wrong verification code' in lower) and client._current_answer:
                 cache.add_wrong_answer(client.bot_name, client.user.id, client._current_answer)
                 cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
-                ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'wrong'})
+                websocket.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'wrong'})
                 client._current_captcha_id = None
                 client._current_answer = ''
                 client.logger.warning('Wrong captcha answer')
@@ -169,7 +169,7 @@ class Captcha:
                         await asyncio.sleep(3 * attempt)
                     continue
 
-                ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'processing'})
+                websocket.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'processing'})
                 verified = await Captcha._verify_hcaptcha_token(
                     client,
                     token,
@@ -180,7 +180,7 @@ class Captcha:
                     return
 
                 if attempt < MAX_HCAPTCHA_ATTEMPTS and client.captcha_pending:
-                    ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
+                    websocket.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
                     await asyncio.sleep(3)
 
             if client.captcha_pending:
@@ -213,7 +213,7 @@ class Captcha:
             client.logger.error('Failed to establish OAuth session for hCaptcha')
             if reset_on_fail and client.captcha_pending:
                 cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
-                ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
+                websocket.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
             return False
 
         try:
@@ -232,7 +232,7 @@ class Captcha:
         if reset_on_fail and client.captcha_pending:
             await verifier.reset_hcaptcha()
             cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
-            ws.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
+            websocket.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
         return False
 
     @staticmethod

@@ -97,7 +97,7 @@ class Gem:
             return
 
         if not gem['couple']:
-            inventory = client.inventory_str
+            inventory = client.inventory_text
             empty_gem = []
             if 'gem1' not in message.content and 'gem1' in inventory:
                 empty_gem.append('gem1')
@@ -137,7 +137,7 @@ class Gem:
                 ),
                 timeout=5,
             )
-            client.inventory_str = message.content
+            client.inventory_text = message.content
             return [int(item) for item in re.findall(r'`(.*?)`', message.content) if item.isnumeric()]
         except asyncio.TimeoutError:
             client.logger.warning('Inventory response timeout')

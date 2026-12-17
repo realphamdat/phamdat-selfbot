@@ -6,14 +6,15 @@ import time
 from modules.utils import topgg
 from modules.utils.logger import format_duration
 
-logger = logging.getLogger('top.gg')
+logger = logging.getLogger('topgg')
 
+PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
 RETRY_MIN = 600
 RETRY_MAX = 1200
 
 
-def read_accounts():
-    accounts = []
+def read_entries():
+    entries = []
     try:
         with open('data/extensions/topgg.txt', encoding='utf-8') as handle:
             for line in handle:
@@ -21,14 +22,14 @@ def read_accounts():
                 if not stripped or stripped.startswith('#'):
                     continue
                 parts = stripped.split()
-                if len(parts) >= 2 and parts[0] not in ('token', 'DISCORD_TOKEN_HERE') and parts[1].isdigit():
-                    accounts.append((parts[0], parts[1]))
+                if len(parts) >= 2 and parts[0] not in PLACEHOLDER_TOKENS and parts[1].isdigit():
+                    entries.append((parts[0], parts[1]))
     except FileNotFoundError:
-        logger.warning('Data file not found: data/extensions/topgg.txt')
-    return accounts
+        return []
+    return entries
 
 
-def vote_account(token, bot_id, index, total):
+def vote_target(token, bot_id, index, total):
     outcome, cooldown = topgg.vote(bot_id, token)
     if outcome == 'voted':
         logger.info(f'Voted for bot {bot_id} ({index}/{total}, next in {format_duration(cooldown)})')
@@ -43,26 +44,26 @@ def vote_account(token, bot_id, index, total):
 
 def main(stop_event=None):
     stop_event = stop_event or threading.Event()
-    accounts = read_accounts()
-    if not accounts:
+    entries = read_entries()
+    if not entries:
         logger.debug('No accounts configured')
         return
-    logger.info(f'Loaded {len(accounts)} vote entry(s)')
-    schedule = [[token, bot_id, 0.0] for token, bot_id in accounts]
+    logger.info(f'Loaded {len(entries)} vote target(s)')
+    schedule = [[token, bot_id, 0.0] for token, bot_id in entries]
     cycle = 0
     while not stop_event.is_set():
         cycle += 1
         logger.debug(f'Vote cycle #{cycle}')
-        for index, entry in enumerate(schedule, 1):
+        for index, item in enumerate(schedule, 1):
             if stop_event.is_set():
                 break
-            token, bot_id, next_at = entry
+            token, bot_id, next_at = item
             if time.time() < next_at:
                 continue
-            logger.debug(f'Voting ({index}/{len(accounts)}) for bot {bot_id}')
-            delay = vote_account(token, bot_id, index, len(accounts))
-            entry[2] = time.time() + delay
-        next_due = min(max(1.0, entry[2] - time.time()) for entry in schedule)
+            logger.debug(f'Voting ({index}/{len(entries)}) for bot {bot_id}')
+            delay = vote_target(token, bot_id, index, len(entries))
+            item[2] = time.time() + delay
+        next_due = min(max(1.0, item[2] - time.time()) for item in schedule)
         if stop_event.wait(next_due):
             break
 

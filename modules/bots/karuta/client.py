@@ -22,10 +22,10 @@ class KarutaClient(discord.Client):
         self.paused = False
         self.is_blocked = False
 
-        self.grab_ready_at = 0.0
-        self.drop_ready_at = 0.0
-        self.daily_ready_at = 0.0
-        self.lu_ready_at = 0.0
+        self.cooldown_grab = 0.0
+        self.cooldown_drop = 0.0
+        self.cooldown_daily = 0.0
+        self.cooldown_lookup = 0.0
         self.reminders_synced = False
         self._sync_lock = asyncio.Lock()
 

@@ -28,7 +28,7 @@ class Interaction:
         else:
             task = self._worker(kind)
 
-        self._tasks[kind] = asyncio.create_task(task, name=f'owo-interaction-{kind}')
+        self._tasks[kind] = asyncio.create_task(task, name=f'owo_interaction_{kind}')
 
     def register(self, client, kind):
         queue = self._queue[kind]
@@ -108,7 +108,7 @@ class Interaction:
             if not sender.current_channel:
                 continue
             if kind == 'cookie':
-                if not time.time() >= sender.cookie_cooldown:
+                if not time.time() >= sender.cooldown_cookie:
                     continue
             elif not self._ready(sender, kind):
                 continue
@@ -117,7 +117,7 @@ class Interaction:
             sender.logger.info(f'Sent {command}')
             self._mark(sender, kind)
             if kind == 'cookie':
-                sender.cookie_cooldown = time.time() + Daily.reset_time(sender.reset_at)
+                sender.cooldown_cookie = time.time() + Daily.reset_time(sender.reset_at)
                 await self._notice(sender)
             await asyncio.sleep(random.uniform(2, 5))
 
@@ -175,7 +175,7 @@ class Interaction:
     async def _worker_cookie(self):
         try:
             while True:
-                senders = [client for client in self._clients if client.can_run() and time.time() >= client.cookie_cooldown]
+                senders = [client for client in self._clients if client.can_run() and time.time() >= client.cooldown_cookie]
                 pending = [client for client in self._clients if self._needs(client, 'cookie')]
                 unfetched = [client for client in self._clients if client.config['quest'] and not client.quest_fetched]
                 checklist = any(client.cookie_available for client in self._clients)
@@ -186,7 +186,7 @@ class Interaction:
                         await asyncio.sleep(wait)
                         continue
                     for sender in list(senders):
-                        if not sender.can_run() or not time.time() >= sender.cookie_cooldown:
+                        if not sender.can_run() or not time.time() >= sender.cooldown_cookie:
                             continue
                         if not sender.current_channel:
                             continue
@@ -203,7 +203,7 @@ class Interaction:
                         command = f'{sender.prefix}cookie {recipient_id}'
                         await sender.current_channel.send(command)
                         sender.logger.info(f'Sent {command}')
-                        sender.cookie_cooldown = time.time() + Daily.reset_time(sender.reset_at)
+                        sender.cooldown_cookie = time.time() + Daily.reset_time(sender.reset_at)
                         await self._notice(sender)
                         await asyncio.sleep(random.uniform(2, 5))
                     await asyncio.sleep(30)

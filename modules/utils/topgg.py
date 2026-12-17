@@ -11,7 +11,7 @@ from DrissionPage import ChromiumOptions, ChromiumPage
 from modules.utils import http
 from modules.utils.logger import format_duration, get_logger
 
-logger = get_logger('top.gg')
+logger = get_logger('topgg')
 
 DEFAULT_COOLDOWN = 12 * 3600
 COOLDOWN_BUFFER = 5
@@ -156,13 +156,13 @@ def _vote(bot_id, token):
             )
             if _wait_url(page, 'discord.com/oauth2/authorize', 30):
                 break
-        auth = page.url
-        if 'discord.com/oauth2/authorize' not in auth:
+        authorize_url = page.url
+        if 'discord.com/oauth2/authorize' not in authorize_url:
             logger.warning('Failed to reach Discord OAuth page')
             return None, 0
         logger.debug('Discord OAuth page loaded')
 
-        location = _authorize_oauth(auth, token)
+        location = _authorize_oauth(authorize_url, token)
         if not location:
             return None, 0
         logger.debug('Discord OAuth consent accepted')

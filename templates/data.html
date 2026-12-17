@@ -160,22 +160,22 @@
 {% block extra_js %}
 <script>
     let tree = [];
-    let currentDir = '';
+    let currentDirectory = '';
     let currentFile = null;
     let originalContent = '';
     let isModified = false;
 
     const fileList = document.getElementById('fileList');
     const treeOverlay = document.getElementById('treeOverlay');
-    const treeToggleBtn = document.getElementById('treeToggleBtn');
+    const treeToggleButton = document.getElementById('treeToggleBtn');
     const editorEmpty = document.getElementById('editorEmpty');
     const editorContainer = document.getElementById('editorContainer');
     const editorFilename = document.getElementById('editorFilename');
     const textarea = document.getElementById('editorTextarea');
     const lineNumbers = document.getElementById('lineNumbers');
-    const viewBtn = document.getElementById('viewBtn');
-    const cancelBtn = document.getElementById('cancelBtn');
-    const saveBtn = document.getElementById('saveBtn');
+    const viewButton = document.getElementById('viewBtn');
+    const cancelButton = document.getElementById('cancelBtn');
+    const saveButton = document.getElementById('saveBtn');
 
     const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
     const ICON_BACK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>';
@@ -183,15 +183,15 @@
     const ICON_TEXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v4h4"/><path d="M9 11h6"/><path d="M9 15h4"/></svg>';
 
     function toggleFileTree() {
-        const open = fileList.classList.toggle('open');
-        treeOverlay.classList.toggle('visible', open);
-        treeToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        const isOpen = fileList.classList.toggle('open');
+        treeOverlay.classList.toggle('visible', isOpen);
+        treeToggleButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
     }
 
     function closeFileTree() {
         fileList.classList.remove('open');
         treeOverlay.classList.remove('visible');
-        treeToggleBtn.setAttribute('aria-expanded', 'false');
+        treeToggleButton.setAttribute('aria-expanded', 'false');
     }
 
     async function loadFiles() {
@@ -202,9 +202,9 @@
         }
     }
 
-    function getFolderItems(dirPath) {
-        if (!dirPath) return tree;
-        const parts = dirPath.split('/');
+    function getFolderItems(directoryPath) {
+        if (!directoryPath) return tree;
+        const parts = directoryPath.split('/');
         let items = tree;
         for (const part of parts) {
             const found = items.find(node => node.type === 'dir' && node.name === part);
@@ -214,30 +214,30 @@
         return items;
     }
 
-    function enterFolder(dirPath) {
-        currentDir = dirPath;
+    function enterFolder(directoryPath) {
+        currentDirectory = directoryPath;
         renderFileList();
     }
 
     function goUpFolder() {
-        if (!currentDir) return;
-        const idx = currentDir.lastIndexOf('/');
-        currentDir = idx === -1 ? '' : currentDir.slice(0, idx);
+        if (!currentDirectory) return;
+        const separatorIndex = currentDirectory.lastIndexOf('/');
+        currentDirectory = separatorIndex === -1 ? '' : currentDirectory.slice(0, separatorIndex);
         renderFileList();
     }
 
     function renderFileList() {
         fileList.innerHTML = '';
 
-        if (currentDir) {
+        if (currentDirectory) {
             const back = document.createElement('div');
             back.className = 'file-item back-item';
-            back.innerHTML = ICON_BACK + escapeHtml(currentDir);
+            back.innerHTML = ICON_BACK + escapeHtml(currentDirectory);
             back.onclick = goUpFolder;
             fileList.appendChild(back);
         }
 
-        const items = getFolderItems(currentDir);
+        const items = getFolderItems(currentDirectory);
         items.forEach(node => {
             const item = document.createElement('div');
             if (node.type === 'dir') {
@@ -248,8 +248,8 @@
                 const active = node.path === currentFile;
                 item.className = 'file-item' + (active ? ' active' : '') + (active && isModified ? ' modified' : '');
                 item.dataset.file = node.path;
-                const ext = node.name.split('.').pop();
-                item.innerHTML = (ext === 'json' ? ICON_JSON : ICON_TEXT) + escapeHtml(node.name);
+                const extension = node.name.split('.').pop();
+                item.innerHTML = (extension === 'json' ? ICON_JSON : ICON_TEXT) + escapeHtml(node.name);
                 item.onclick = () => openFile(node.path);
             }
             fileList.appendChild(item);
@@ -259,29 +259,29 @@
     async function openFile(filename) {
         if (currentFile && isModified) {
             showConfirm('Unsaved Changes', `Discard changes to ${currentFile}?`, () => {
-                _doOpen(filename);
+                loadFileContent(filename);
             });
             return;
         }
-        _doOpen(filename);
+        loadFileContent(filename);
     }
 
-    async function _doOpen(filename) {
-        const res = await api(`/api/data/read?file=${encodeURIComponent(filename)}`);
-        if (!res.ok) {
-            showToast(res.error || 'Failed to read file', 'error');
+    async function loadFileContent(filename) {
+        const response = await api(`/api/data/read?file=${encodeURIComponent(filename)}`);
+        if (!response.ok) {
+            showToast(response.error || 'Failed to read file', 'error');
             return;
         }
 
         currentFile = filename;
-        originalContent = res.content;
+        originalContent = response.content;
         isModified = false;
 
         editorEmpty.style.display = 'none';
         editorContainer.style.display = 'flex';
         editorFilename.textContent = filename;
 
-        textarea.value = res.content;
+        textarea.value = response.content;
         updateLineNumbers();
         updateButtons();
         renderFileList();
@@ -292,10 +292,10 @@
     }
 
     function updateLineNumbers() {
-        const lines = textarea.value.split('\n').length;
+        const lineCount = textarea.value.split('\n').length;
         let html = '';
-        for (let i = 1; i <= lines; i++) {
-            html += `<div>${i}</div>`;
+        for (let lineNumber = 1; lineNumber <= lineCount; lineNumber++) {
+            html += `<div>${lineNumber}</div>`;
         }
         lineNumbers.innerHTML = html;
     }
@@ -311,9 +311,9 @@
         updateFileModifiedState();
     });
 
-    textarea.addEventListener('keydown', e => {
-        if (e.key === 'Tab') {
-            e.preventDefault();
+    textarea.addEventListener('keydown', event => {
+        if (event.key === 'Tab') {
+            event.preventDefault();
             const start = textarea.selectionStart;
             const end = textarea.selectionEnd;
             textarea.value = textarea.value.substring(0, start) + '    ' + textarea.value.substring(end);
@@ -323,15 +323,15 @@
     });
 
     function updateButtons() {
-        viewBtn.style.display = isModified ? '' : 'none';
-        cancelBtn.style.display = isModified ? '' : 'none';
-        saveBtn.style.display = isModified ? '' : 'none';
+        viewButton.style.display = isModified ? '' : 'none';
+        cancelButton.style.display = isModified ? '' : 'none';
+        saveButton.style.display = isModified ? '' : 'none';
     }
 
     function updateFileModifiedState() {
-        document.querySelectorAll('.file-item').forEach(el => {
-            if (el.dataset.file === currentFile) {
-                el.classList.toggle('modified', isModified);
+        document.querySelectorAll('.file-item').forEach(element => {
+            if (element.dataset.file === currentFile) {
+                element.classList.toggle('modified', isModified);
             }
         });
     }
@@ -340,18 +340,18 @@
         if (!currentFile || !isModified) return;
 
         showConfirm('Save', `Save changes to ${currentFile}?`, async () => {
-            const res = await api('/api/data/write', 'POST', {
+            const response = await api('/api/data/write', 'POST', {
                 file: currentFile,
                 content: textarea.value,
             });
-            if (res.ok) {
+            if (response.ok) {
                 originalContent = textarea.value;
                 isModified = false;
                 updateButtons();
                 updateFileModifiedState();
                 showToast(`${currentFile} saved`, 'success');
             } else {
-                showToast(res.error || 'Save failed', 'error');
+                showToast(response.error || 'Save failed', 'error');
             }
         });
     }
@@ -373,42 +373,44 @@
 
         const oldLines = originalContent.split('\n');
         const newLines = textarea.value.split('\n');
-        const dp = Array(oldLines.length + 1).fill(null).map(() => Array(newLines.length + 1).fill(0));
-        for (let i = 1; i <= oldLines.length; i++) {
-            for (let j = 1; j <= newLines.length; j++) {
-                if (oldLines[i - 1] === newLines[j - 1]) {
-                    dp[i][j] = dp[i - 1][j - 1] + 1;
+        const table = Array(oldLines.length + 1).fill(null).map(() => Array(newLines.length + 1).fill(0));
+        for (let oldIndex = 1; oldIndex <= oldLines.length; oldIndex++) {
+            for (let newIndex = 1; newIndex <= newLines.length; newIndex++) {
+                if (oldLines[oldIndex - 1] === newLines[newIndex - 1]) {
+                    table[oldIndex][newIndex] = table[oldIndex - 1][newIndex - 1] + 1;
                 } else {
-                    dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+                    table[oldIndex][newIndex] = Math.max(table[oldIndex - 1][newIndex], table[oldIndex][newIndex - 1]);
                 }
             }
         }
-        let i = oldLines.length, j = newLines.length;
+        let oldIndex = oldLines.length;
+        let newIndex = newLines.length;
         const changes = [];
-        while (i > 0 || j > 0) {
-            if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-                changes.unshift({ type: 'ctx', val: oldLines[i - 1] });
-                i--; j--;
-            } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-                changes.unshift({ type: 'add', val: newLines[j - 1] });
-                j--;
-            } else if (i > 0 && (j === 0 || dp[i][j - 1] < dp[i - 1][j])) {
-                changes.unshift({ type: 'del', val: oldLines[i - 1] });
-                i--;
+        while (oldIndex > 0 || newIndex > 0) {
+            if (oldIndex > 0 && newIndex > 0 && oldLines[oldIndex - 1] === newLines[newIndex - 1]) {
+                changes.unshift({ type: 'ctx', value: oldLines[oldIndex - 1] });
+                oldIndex--;
+                newIndex--;
+            } else if (newIndex > 0 && (oldIndex === 0 || table[oldIndex][newIndex - 1] >= table[oldIndex - 1][newIndex])) {
+                changes.unshift({ type: 'add', value: newLines[newIndex - 1] });
+                newIndex--;
+            } else if (oldIndex > 0 && (newIndex === 0 || table[oldIndex][newIndex - 1] < table[oldIndex - 1][newIndex])) {
+                changes.unshift({ type: 'del', value: oldLines[oldIndex - 1] });
+                oldIndex--;
             }
         }
         let html = '';
-        for (let k = 0; k < changes.length; k++) {
-            if (changes[k].type === 'del' && k + 1 < changes.length && changes[k + 1].type === 'add') {
-                html += `<div class="diff-line diff-del">- ${escapeHtml(changes[k].val)}</div>`;
-                html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[k + 1].val)}</div>`;
-                k++;
-            } else if (changes[k].type === 'add') {
-                html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[k].val)}</div>`;
-            } else if (changes[k].type === 'del') {
-                html += `<div class="diff-line diff-del">- ${escapeHtml(changes[k].val)}</div>`;
+        for (let changeIndex = 0; changeIndex < changes.length; changeIndex++) {
+            if (changes[changeIndex].type === 'del' && changeIndex + 1 < changes.length && changes[changeIndex + 1].type === 'add') {
+                html += `<div class="diff-line diff-del">- ${escapeHtml(changes[changeIndex].value)}</div>`;
+                html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[changeIndex + 1].value)}</div>`;
+                changeIndex++;
+            } else if (changes[changeIndex].type === 'add') {
+                html += `<div class="diff-line diff-add">+ ${escapeHtml(changes[changeIndex].value)}</div>`;
+            } else if (changes[changeIndex].type === 'del') {
+                html += `<div class="diff-line diff-del">- ${escapeHtml(changes[changeIndex].value)}</div>`;
             } else {
-                html += `<div class="diff-line diff-ctx">  ${escapeHtml(changes[k].val)}</div>`;
+                html += `<div class="diff-line diff-ctx">  ${escapeHtml(changes[changeIndex].value)}</div>`;
             }
         }
 
@@ -420,17 +422,17 @@
         document.getElementById('diffModal').classList.remove('visible');
     }
 
-    document.addEventListener('keydown', e => {
-        if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-            e.preventDefault();
+    document.addEventListener('keydown', event => {
+        if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+            event.preventDefault();
             if (currentFile && isModified) saveFile();
         }
     });
 
-    window.addEventListener('beforeunload', e => {
+    window.addEventListener('beforeunload', event => {
         if (isModified) {
-            e.preventDefault();
-            e.returnValue = '';
+            event.preventDefault();
+            event.returnValue = '';
         }
     });
 

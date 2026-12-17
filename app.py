@@ -6,9 +6,9 @@ import threading
 import flask
 from flask_socketio import SocketIO
 
-from modules.utils import cache, solver, ws
+from modules.utils import cache, solver, websocket
 from modules.utils.data_store import read_text, validate_json_text, write_text
-from modules.utils.logger import get_logger, get_ws_handler
+from modules.utils.logger import get_logger, get_websocket_handler
 
 logger = get_logger('app')
 
@@ -144,7 +144,7 @@ def api_captcha_solve():
     if bot_manager:
         bot_manager.solve_captcha(captcha, answer)
 
-    ws.emit('captcha_update', {'id': captcha['id'], 'bot': bot, 'action': 'processing'})
+    websocket.emit('captcha_update', {'id': captcha['id'], 'bot': bot, 'action': 'processing'})
     logger.debug(f"Submitted solve for captcha {captcha['id']}")
     return flask.jsonify({'ok': True, 'status': 'processing'})
 
@@ -210,7 +210,7 @@ def api_data_write():
         write_text(filepath, content)
         logger.info(f'Saved data/{filename}')
         if filename == 'settings.json':
-            ws.emit('captcha_config', {'auto_open': solver.is_auto_open()})
+            websocket.emit('captcha_config', {'auto_open': solver.is_auto_open()})
         if bot_manager and not bot_manager.is_running():
             threading.Thread(target=bot_manager.reload, daemon=True).start()
         return flask.jsonify({'ok': True})
@@ -223,7 +223,7 @@ def api_data_write():
 
 @app.route('/api/logs')
 def api_logs():
-    handler = get_ws_handler()
+    handler = get_websocket_handler()
     limit = flask.request.args.get('limit', 1000, type=int)
     before = flask.request.args.get('before', type=int)
     after = flask.request.args.get('after', type=int)
@@ -234,8 +234,8 @@ def api_logs():
 
 @socketio.on('connect')
 def handle_connect():
-    ws.emit('captcha_count', {'count': cache.count()}, room=flask.request.sid)
-    ws.emit('captcha_config', {'auto_open': solver.is_auto_open()}, room=flask.request.sid)
+    websocket.emit('captcha_count', {'count': cache.count()}, room=flask.request.sid)
+    websocket.emit('captcha_config', {'auto_open': solver.is_auto_open()}, room=flask.request.sid)
 
 
 def _get_lan_ip():

@@ -41,15 +41,15 @@ class Huntbot:
         matches = []
         for small_array, mask, width, height, letter in templates:
             target = small_array[mask]
-            for pos_y in range(large_array.shape[0] - height + 1):
-                for pos_x in range(large_array.shape[1] - width + 1):
-                    if np.array_equal(large_array[pos_y:pos_y + height, pos_x:pos_x + width][mask], target):
+            for position_y in range(large_array.shape[0] - height + 1):
+                for position_x in range(large_array.shape[1] - width + 1):
+                    if np.array_equal(large_array[position_y:position_y + height, position_x:position_x + width][mask], target):
                         if not any(
-                            (existing[0] - width < pos_x < existing[0] + width)
-                            and (existing[1] - height < pos_y < existing[1] + height)
+                            (existing[0] - width < position_x < existing[0] + width)
+                            and (existing[1] - height < position_y < existing[1] + height)
                             for existing in matches
                         ):
-                            matches.append((pos_x, pos_y, letter))
+                            matches.append((position_x, position_y, letter))
         return ''.join(item[2] for item in sorted(matches, key=lambda item: item[0]))
 
     @staticmethod

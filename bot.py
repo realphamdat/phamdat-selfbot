@@ -1,18 +1,19 @@
 import threading
 import time
 
-from modules.utils import topgg
-from modules.utils.logger import get_logger
+from modules.bots.karuta import runtime as karuta
 from modules.bots.owo import runtime as owo
 from modules.bots.pokemeow import runtime as pokemeow
-from modules.bots.karuta import runtime as karuta
+from modules.extensions.chat import runtime as chat
 from modules.extensions.quest import runtime as quest
-from modules.extensions.topgg import runtime as topgg_runtime
+from modules.extensions.topgg import runtime as topgg_extension
+from modules.utils import topgg
+from modules.utils.logger import get_logger
 
 logger = get_logger('bot')
 
 BOTS = {'owo': owo, 'pokemeow': pokemeow, 'karuta': karuta}
-EXTENSIONS = {'quest': quest, 'topgg': topgg_runtime}
+EXTENSIONS = {'chat': chat, 'quest': quest, 'topgg': topgg_extension}
 
 _running = False
 _lock = threading.Lock()

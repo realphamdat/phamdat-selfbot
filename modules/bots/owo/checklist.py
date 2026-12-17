@@ -117,10 +117,10 @@ class Checklist:
             return random.randint(600, 1200)
         now = time.time()
         next_reset = now + Daily.reset_time(client.reset_at)
-        prev_reset = next_reset - 86400
+        previous_reset = next_reset - 86400
         windows = [
-            prev_reset - 7200 + random.randint(0, 3600),
-            prev_reset + 3600 + random.randint(0, 3600),
+            previous_reset - 7200 + random.randint(0, 3600),
+            previous_reset + 3600 + random.randint(0, 3600),
             next_reset - 7200 + random.randint(0, 3600),
             next_reset + 3600 + random.randint(0, 3600),
         ]

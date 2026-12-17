@@ -2,12 +2,12 @@ import asyncio
 import random
 import time
 
+from modules.bots.pokemeow.catchbot import Catchbot
 from modules.bots.pokemeow.channel import Channel
 from modules.bots.pokemeow.daily import Daily
-from modules.bots.pokemeow.catchbot import Catchbot
-from modules.bots.pokemeow.vote import Vote
-from modules.bots.pokemeow.hunt import Hunt
 from modules.bots.pokemeow.fish import Fish
+from modules.bots.pokemeow.hunt import Hunt
+from modules.bots.pokemeow.vote import Vote
 from modules.utils.logger import format_duration
 
 
@@ -22,24 +22,24 @@ class TaskManager:
             return
         self._running = True
 
-        todo = []
+        scheduled_loops = []
         channels = self.client.config['channel']['ids']
         if channels and len(channels) > 1:
-            todo.append(self._loop_channel)
+            scheduled_loops.append(self._loop_channel)
         if self.client.config['daily']:
-            todo.append(self._loop_daily)
+            scheduled_loops.append(self._loop_daily)
         if self.client.config['catchbot']:
-            todo.append(self._loop_catchbot)
+            scheduled_loops.append(self._loop_catchbot)
         if self.client.config['vote']:
-            todo.append(self._loop_vote)
+            scheduled_loops.append(self._loop_vote)
         if self.client.config['hunt']['enabled']:
-            todo.append(self._loop_hunt)
+            scheduled_loops.append(self._loop_hunt)
         if self.client.config['fish']['enabled']:
-            todo.append(self._loop_fish)
+            scheduled_loops.append(self._loop_fish)
 
-        for coro_func in todo:
+        for loop_factory in scheduled_loops:
             await asyncio.sleep(random.uniform(2, 5))
-            self._tasks.append(asyncio.create_task(coro_func()))
+            self._tasks.append(asyncio.create_task(loop_factory()))
 
         self.client.logger.debug(f'Initialized {len(self._tasks)} background task(s)')
 

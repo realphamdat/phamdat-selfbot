@@ -4,18 +4,18 @@ import time
 
 import discord
 
-from modules.utils.logger import get_logger
-from modules.utils.data_store import read_lines, deep_merge
-from modules.bots.owo.default import OWO_DEFAULT_CONFIG
-from modules.bots.owo.channel import Channel
+from modules.bots.owo.boss import Boss
 from modules.bots.owo.captcha import Captcha
-from modules.bots.owo.task import TaskManager
+from modules.bots.owo.channel import Channel
+from modules.bots.owo.default import OWO_DEFAULT_CONFIG
+from modules.bots.owo.gamble import Gamble
+from modules.bots.owo.gem import Gem
+from modules.bots.owo.giveaway import Giveaway
 from modules.bots.owo.problem import Problem
 from modules.bots.owo.quest import Quest
-from modules.bots.owo.boss import Boss
-from modules.bots.owo.giveaway import Giveaway
-from modules.bots.owo.gem import Gem
-from modules.bots.owo.gamble import Gamble
+from modules.bots.owo.task import TaskManager
+from modules.utils.data_store import deep_merge, read_lines
+from modules.utils.logger import get_logger
 
 
 class OWOClient(discord.Client):
@@ -52,7 +52,7 @@ class OWOClient(discord.Client):
             self.config['quest'] = self.config['vote'] = self.config['daily'] = self.config['boss'] = True
         self.checklist_spam = False
         self.cookie_available = False
-        self.cookie_cooldown = 0
+        self.cooldown_cookie = 0
         self.interaction_cooldown = {'pray': 0, 'curse': 0, 'battle': 0, 'action': 0}
 
         self.doing_quest = False
@@ -72,7 +72,7 @@ class OWOClient(discord.Client):
         self.bet_blackjack = int(self.config['gamble']['blackjack']['bet'])
         self.bet_highlow = int(self.config['gamble']['highlow']['bet'])
 
-        self.ga_joined = set()
+        self.giveaway_joined = set()
         self.boss_joined = set()
         self._gamble_seen = collections.deque(maxlen=200)
         self._gem_lock = asyncio.Lock()
@@ -83,7 +83,7 @@ class OWOClient(discord.Client):
         self.no_gem = False
         self.no_gem_since = 0
         self.special_pet_available = True
-        self.inventory_str = 'gem1 gem3 gem4 star'
+        self.inventory_text = 'gem1 gem3 gem4 star'
         self.last_owo_message_time = time.time()
 
         self.task_manager = None

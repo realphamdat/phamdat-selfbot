@@ -21,8 +21,8 @@ CARD_SLOT_NAME_PATTERN = re.compile(r'^(?:no_|num_|number_|k_)?(?:[1-9]|10)$', r
 
 GRAB_COOLDOWN = 600
 DAILY_COOLDOWN = 86400
-LU_COOLDOWN = 11
-LU_CACHE_TTL = 7200
+LOOKUP_COOLDOWN = 11
+LOOKUP_CACHE_TTL = 7200
 DROP_GRAB_CUTOFF = 50
 DROP_MIN_LOOKUP_TIME_LEFT = 1
 DROP_BUTTON_READY_WAIT = 2.0
@@ -38,7 +38,7 @@ class Coordinator:
     def __init__(self, clients, config):
         self.clients = clients
         self.config = config
-        self.card_rules = ocr.parse_card_rules(read_lines('data/bots/karuta/card.txt'))
+        self.card_rules = ocr.parse_card_rules(read_lines('data/bots/karuta/cards.txt'))
 
         self._seen_drops = collections.deque(maxlen=300)
         self._seen_events = collections.deque(maxlen=300)
@@ -53,7 +53,7 @@ class Coordinator:
         self._analysis_events = {}
         self._reply_to_drop = collections.OrderedDict()
         self._claiming = set()
-        self._lu_cache = {}
+        self._lookup_cache = {}
         self._command_lock = asyncio.Lock()
         self._drop_lock = asyncio.Lock()
         self._pending_drop_messages = 0
@@ -62,7 +62,7 @@ class Coordinator:
 
     def reload_filters(self, config):
         self.config = config
-        self.card_rules = ocr.parse_card_rules(read_lines('data/bots/karuta/card.txt'))
+        self.card_rules = ocr.parse_card_rules(read_lines('data/bots/karuta/cards.txt'))
         for client in self.clients:
             client.config = config
             client.prefix = config['prefix']
@@ -92,7 +92,7 @@ class Coordinator:
             self.config.get('grab')
             and client.can_run()
             and client.user is not None
-            and current >= client.grab_ready_at
+            and current >= client.cooldown_grab
             and client.user.id not in self._claiming
         )
 
@@ -120,8 +120,8 @@ class Coordinator:
             client
             for client in self.clients
             if client.can_run()
-            and now >= client.drop_ready_at
-            and (not grab_enabled or now >= client.grab_ready_at)
+            and now >= client.cooldown_drop
+            and (not grab_enabled or now >= client.cooldown_grab)
         ]
         return self._next_round_robin_client(ready, self._last_drop_user_id)
 
@@ -192,7 +192,7 @@ class Coordinator:
         emoji_id = getattr(emoji, 'id', None)
         emoji_name = getattr(emoji, 'name', None)
         if emoji_id:
-            return f'{emoji_name or ""}:{emoji_id}'
+            return f"{emoji_name or ''}:{emoji_id}"
         return (emoji_name or str(emoji or '')).replace('\ufe0f', '').strip()
 
     @staticmethod
@@ -289,11 +289,11 @@ class Coordinator:
                     parsed[key] = Coordinator._parse_wait_seconds(match.group(0))
 
             if 'Daily' in parsed:
-                client.daily_ready_at = now + parsed['Daily'] if parsed['Daily'] > 0 else 0.0
+                client.cooldown_daily = now + parsed['Daily'] if parsed['Daily'] > 0 else 0.0
             if 'Drop' in parsed:
-                client.drop_ready_at = now + parsed['Drop'] if parsed['Drop'] > 0 else 0.0
+                client.cooldown_drop = now + parsed['Drop'] if parsed['Drop'] > 0 else 0.0
             if 'Grab' in parsed:
-                client.grab_ready_at = now + parsed['Grab'] if parsed['Grab'] > 0 else 0.0
+                client.cooldown_grab = now + parsed['Grab'] if parsed['Grab'] > 0 else 0.0
 
             summary = ', '.join(
                 f"{key.lower()}={'ready' if value == 0 else format_duration(value)}"
@@ -303,18 +303,18 @@ class Coordinator:
                 client.logger.debug(f'Reminders synced ({summary})')
 
     async def try_daily(self, client):
-        if not client.can_run() or not self.config.get('daily') or time.time() < client.daily_ready_at:
+        if not client.can_run() or not self.config.get('daily') or time.time() < client.cooldown_daily:
             return
         drop_channel_id = self._drop_channel_id()
         if drop_channel_id <= 0:
             return
 
         async with self._command_lock:
-            if not client.can_run() or not self.config.get('daily') or time.time() < client.daily_ready_at:
+            if not client.can_run() or not self.config.get('daily') or time.time() < client.cooldown_daily:
                 return
             channel = await client.resolve_channel(drop_channel_id)
             if channel is None:
-                client.daily_ready_at = time.time() + 300
+                client.cooldown_daily = time.time() + 300
                 return
 
             try:
@@ -322,7 +322,7 @@ class Coordinator:
                 client.logger.debug(f'Sent {client.prefix}daily')
             except discord.HTTPException as error:
                 client.logger.warning(f'Failed to send daily (HTTP {error.status})')
-                client.daily_ready_at = time.time() + 300
+                client.cooldown_daily = time.time() + 300
                 return
 
             def check(message):
@@ -336,14 +336,14 @@ class Coordinator:
             try:
                 response = await client.wait_for('message', check=check, timeout=COMMAND_TIMEOUT)
             except asyncio.TimeoutError:
-                client.daily_ready_at = time.time() + 1800
+                client.cooldown_daily = time.time() + 1800
                 client.logger.warning('Daily response timeout, retry in 30m')
                 return
 
             body = Coordinator._message_text(response)
             if Coordinator._is_daily_claimed_text(body):
                 wait = Coordinator._parse_wait_seconds(body) or DAILY_COOLDOWN
-                client.daily_ready_at = time.time() + wait + 5
+                client.cooldown_daily = time.time() + wait + 5
                 client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
                 return
 
@@ -354,13 +354,13 @@ class Coordinator:
                 quiz_buttons = Coordinator._find_quiz_buttons(all_buttons)
                 if quiz_buttons and all(button.disabled for button in quiz_buttons):
                     wait = Coordinator._parse_wait_seconds(body) or DAILY_COOLDOWN
-                    client.daily_ready_at = time.time() + wait + 5
+                    client.cooldown_daily = time.time() + wait + 5
                     client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
                     return
 
                 quiz_button = next((button for button in quiz_buttons if not button.disabled), None)
                 if quiz_button is None:
-                    client.daily_ready_at = time.time() + 1800
+                    client.cooldown_daily = time.time() + 1800
                     client.logger.warning('Daily quiz button missing, retry in 30m')
                     return
 
@@ -382,7 +382,7 @@ class Coordinator:
                 except discord.HTTPException as error:
                     waiter.cancel()
                     await asyncio.gather(waiter, return_exceptions=True)
-                    client.daily_ready_at = time.time() + 1800
+                    client.cooldown_daily = time.time() + 1800
                     client.logger.warning(f'Failed to click daily quiz button (HTTP {error.status})')
                     return
 
@@ -404,7 +404,7 @@ class Coordinator:
                 quiz_body = Coordinator._message_text(quiz_message)
                 if Coordinator._is_daily_claimed_text(quiz_body):
                     wait = Coordinator._parse_wait_seconds(quiz_body) or DAILY_COOLDOWN
-                    client.daily_ready_at = time.time() + wait + 5
+                    client.cooldown_daily = time.time() + wait + 5
                     client.logger.info(f'Daily already claimed (next in {format_duration(wait)})')
                     return
 
@@ -413,7 +413,7 @@ class Coordinator:
                 if not button.disabled and not Coordinator._is_quiz_button(button)
             ] if quiz_message else []
             if not answer_buttons:
-                client.daily_ready_at = time.time() + 1800
+                client.cooldown_daily = time.time() + 1800
                 client.logger.warning('Daily answer options timed out, retry in 30m')
                 return
 
@@ -421,11 +421,11 @@ class Coordinator:
             try:
                 await answer_buttons[0].click()
             except discord.HTTPException as error:
-                client.daily_ready_at = time.time() + 1800
+                client.cooldown_daily = time.time() + 1800
                 client.logger.warning(f'Failed to submit daily answer (HTTP {error.status})')
                 return
 
-            client.daily_ready_at = time.time() + DAILY_COOLDOWN
+            client.cooldown_daily = time.time() + DAILY_COOLDOWN
             client.logger.info('Claimed daily (next in 24h)')
 
     async def try_drop(self, client):
@@ -442,18 +442,18 @@ class Coordinator:
             channel = await client.resolve_channel(drop_channel_id)
             if channel is None:
                 client.logger.error(f'Drop channel {drop_channel_id} not found')
-                client.drop_ready_at = time.time() + 300
+                client.cooldown_drop = time.time() + 300
                 return
 
             cooldown = self.config.get('drop', {}).get('cooldown') or {'min': 1800, 'max': 3600}
             wait = random.uniform(float(cooldown['min']), float(cooldown['max']))
-            client.drop_ready_at = time.time() + wait
+            client.cooldown_drop = time.time() + wait
 
             async with self._command_lock:
                 try:
                     await channel.send(f'{client.prefix}d')
                 except discord.HTTPException as error:
-                    client.drop_ready_at = time.time() + 60
+                    client.cooldown_drop = time.time() + 60
                     client.logger.warning(f'Failed to send drop command (HTTP {error.status})')
                     return
                 self._last_drop_user_id = client.user.id
@@ -710,7 +710,7 @@ class Coordinator:
                 winner_id = int(winner_match.group(1))
                 for client in self.clients:
                     if client.user and client.user.id == winner_id:
-                        client.grab_ready_at = time.time() + GRAB_COOLDOWN
+                        client.cooldown_grab = time.time() + GRAB_COOLDOWN
                         card_match = re.search(r'took the \*\*(.+?)\*\* card', content, re.IGNORECASE)
                         card_label = card_match.group(1) if card_match else 'card'
                         client.logger.info(f'Grabbed {card_label} (cooldown 10m)')
@@ -728,10 +728,10 @@ class Coordinator:
                 for client in self.clients:
                     if client.user and client.user.id == user_id:
                         if 'before grabbing' in lower:
-                            client.grab_ready_at = time.time() + wait
+                            client.cooldown_grab = time.time() + wait
                             client.logger.warning(f'Grab on cooldown ({format_duration(wait)})')
                         else:
-                            client.drop_ready_at = time.time() + wait
+                            client.cooldown_drop = time.time() + wait
                             client.logger.warning(f'Drop on cooldown ({format_duration(wait)})')
                         break
             return
@@ -806,7 +806,7 @@ class Coordinator:
             return [dropper] if self._is_grab_ready(dropper) else []
         return sorted(
             self._grab_ready_clients(),
-            key=lambda client: (-client.drop_ready_at, client.grab_ready_at),
+            key=lambda client: (-client.cooldown_drop, client.cooldown_grab),
         )
 
     async def _collect_ocr_cards(self, message, dropper, card_count, deadline, target_logger, filter_config):
@@ -859,8 +859,8 @@ class Coordinator:
         return cards
 
     async def _process_drop_locked(self, message, dropper, card_count):
-        drop_meta = self._active_drops.get(message.id)
-        drop_started = drop_meta['created_at'] if drop_meta else time.monotonic()
+        drop_info = self._active_drops.get(message.id)
+        drop_started = drop_info['created_at'] if drop_info else time.monotonic()
         deadline = drop_started + DROP_GRAB_CUTOFF
         target_logger = dropper.logger if dropper and dropper.logger else logger
         filter_config = self.config.get('filter') or {}
@@ -929,7 +929,7 @@ class Coordinator:
                 self._claiming.discard(account.user.id)
 
     @staticmethod
-    def _make_lu_variants(name):
+    def _make_lookup_variants(name):
         swapped_uv = re.sub(r'(?<=[a-z])u(?=[a-z])', 'v', name)
         swapped_vu = re.sub(r'(?<=[a-z])v(?=[a-z])', 'u', name)
         swapped_nw = re.sub(r'\bN([a-zA-Z])', r'W\1', name)
@@ -984,7 +984,7 @@ class Coordinator:
 
         return max(entries, key=score)
 
-    def _pick_lu_client(self, excluded=None):
+    def _pick_lookup_client(self, excluded=None):
         ready = [
             client for client in self._ready_clients()
             if not excluded or client.user.id not in excluded
@@ -995,13 +995,13 @@ class Coordinator:
         return min(
             ready,
             key=lambda client: (
-                max(0.0, client.lu_ready_at - now),
+                max(0.0, client.cooldown_lookup - now),
                 1 if client.user.id in self._claiming else 0,
-                client.lu_ready_at,
+                client.cooldown_lookup,
             ),
         )
 
-    async def _sleep_for_lu(self, client, wait, message_id):
+    async def _sleep_for_lookup(self, client, wait, message_id):
         if wait <= 0:
             return True
         if wait >= 1:
@@ -1017,7 +1017,7 @@ class Coordinator:
                 return True
             await asyncio.sleep(min(0.5, remaining))
 
-    async def _send_lu(self, channel_id, query, deadline, message_id=None):
+    async def _send_lookup(self, channel_id, query, deadline, message_id=None):
         excluded = set()
         failures = 0
         max_steps = len(self.clients) + http.DEFAULT_ATTEMPTS
@@ -1026,7 +1026,7 @@ class Coordinator:
             if message_id is not None and message_id in self._expired_drops:
                 return None
 
-            client = self._pick_lu_client(excluded)
+            client = self._pick_lookup_client(excluded)
             if client is None:
                 return None
 
@@ -1035,11 +1035,11 @@ class Coordinator:
                 excluded.add(client.user.id)
                 continue
 
-            wait = client.lu_ready_at - time.time()
+            wait = client.cooldown_lookup - time.time()
             if wait > 0:
                 if wait > (deadline - time.monotonic()) - 5:
                     return None
-                if not await self._sleep_for_lu(client, wait, message_id):
+                if not await self._sleep_for_lookup(client, wait, message_id):
                     if message_id is not None and message_id in self._expired_drops:
                         return None
                     continue
@@ -1056,14 +1056,14 @@ class Coordinator:
                         excluded.add(client.user.id)
                         client.logger.debug(f'Cannot send lookup in channel (HTTP {error.status})')
                         continue
-                    client.lu_ready_at = time.time() + LU_COOLDOWN
+                    client.cooldown_lookup = time.time() + LOOKUP_COOLDOWN
                     failures += 1
                     client.logger.warning(f'Failed to send lookup (HTTP {error.status})')
                     if failures >= http.DEFAULT_ATTEMPTS:
                         return None
                     continue
 
-                client.lu_ready_at = time.time() + LU_COOLDOWN
+                client.cooldown_lookup = time.time() + LOOKUP_COOLDOWN
                 client.logger.debug(f'Sent {client.prefix}lu {query}')
 
                 def check(message):
@@ -1085,15 +1085,15 @@ class Coordinator:
 
             response_text = Coordinator._message_text(response)
             if 'cannot use' in response_text.lower():
-                seconds = Coordinator._parse_wait_seconds(response_text) or LU_COOLDOWN
-                client.lu_ready_at = time.time() + seconds + 1
+                seconds = Coordinator._parse_wait_seconds(response_text) or LOOKUP_COOLDOWN
+                client.cooldown_lookup = time.time() + seconds + 1
                 client.logger.debug(f'Lookup cooldown ({format_duration(seconds + 1)})')
                 failures += 1
                 if failures >= http.DEFAULT_ATTEMPTS:
                     return None
                 continue
 
-            client.lu_ready_at = time.time() + LU_COOLDOWN
+            client.cooldown_lookup = time.time() + LOOKUP_COOLDOWN
             return response
 
         return None
@@ -1101,19 +1101,19 @@ class Coordinator:
     async def _lookup_wishes(self, channel_id, card_name, series_hint, deadline, message_id=None):
         query = f'{card_name} {series_hint}'.strip() if series_hint else card_name
         cache_key = (ocr.normalize_text(card_name), ocr.normalize_text(series_hint or ''))
-        cached = self._lu_cache.get(cache_key)
-        if cached and (time.time() - cached[1]) < LU_CACHE_TTL:
+        cached = self._lookup_cache.get(cache_key)
+        if cached and (time.time() - cached[1]) < LOOKUP_CACHE_TTL:
             logger.debug(f'Lookup cache hit: {query} (♡{cached[0]})')
             return cached[0]
 
-        response = await self._send_lu(channel_id, query, deadline, message_id)
+        response = await self._send_lookup(channel_id, query, deadline, message_id)
         if response and 'could not be found' in Coordinator._message_text(response).lower():
-            fallbacks = ([card_name] if series_hint else []) + Coordinator._make_lu_variants(card_name)
+            fallbacks = ([card_name] if series_hint else []) + Coordinator._make_lookup_variants(card_name)
             for candidate in fallbacks[:3]:
                 if (message_id is not None and message_id in self._expired_drops) or (deadline - time.monotonic()) <= DROP_MIN_LOOKUP_TIME_LEFT:
                     break
                 logger.debug(f'Retrying lookup with fallback: {candidate}')
-                response = await self._send_lu(channel_id, candidate, deadline, message_id)
+                response = await self._send_lookup(channel_id, candidate, deadline, message_id)
                 if response and 'could not be found' not in Coordinator._message_text(response).lower():
                     break
             else:
@@ -1133,9 +1133,9 @@ class Coordinator:
                 logger.debug(f'Lookup result: {query} (♡{wishes})')
 
         if wishes is not None:
-            if len(self._lu_cache) >= 1000:
-                self._lu_cache.clear()
-            self._lu_cache[cache_key] = (wishes, time.time())
+            if len(self._lookup_cache) >= 1000:
+                self._lookup_cache.clear()
+            self._lookup_cache[cache_key] = (wishes, time.time())
         return wishes
 
     @staticmethod
@@ -1248,8 +1248,8 @@ class Coordinator:
         if not client.can_run() or message_id in self._expired_drops:
             return
 
-        drop_meta = self._active_drops.get(message_id)
-        created_at = drop_meta['created_at'] if drop_meta else time.monotonic()
+        drop_info = self._active_drops.get(message_id)
+        created_at = drop_info['created_at'] if drop_info else time.monotonic()
         min_elapsed = random.uniform(0.85, 1.25) if is_own else (random.uniform(0.95, 1.35) + order * 0.4)
         wait = max(random.uniform(0.15, 0.35), (created_at + min_elapsed) - time.monotonic())
         await asyncio.sleep(wait)

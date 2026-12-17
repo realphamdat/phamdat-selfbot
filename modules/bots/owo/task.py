@@ -2,15 +2,15 @@ import asyncio
 import random
 import time
 
-from modules.bots.owo.checklist import Checklist
-from modules.bots.owo.quest import Quest
-from modules.bots.owo.vote import Vote
-from modules.bots.owo.daily import Daily
-from modules.bots.owo.huntbot import Huntbot
-from modules.bots.owo.spam import Spam
-from modules.bots.owo.gem import Gem
-from modules.bots.owo.gamble import Gamble
 from modules.bots.owo.channel import Channel
+from modules.bots.owo.checklist import Checklist
+from modules.bots.owo.daily import Daily
+from modules.bots.owo.gamble import Gamble
+from modules.bots.owo.gem import Gem
+from modules.bots.owo.huntbot import Huntbot
+from modules.bots.owo.quest import Quest
+from modules.bots.owo.spam import Spam
+from modules.bots.owo.vote import Vote
 from modules.utils.logger import format_duration
 
 
@@ -28,25 +28,25 @@ class TaskManager:
         if self.client.config['quest'] and self.client.interaction:
             self.client.interaction.ensure('cookie')
 
-        todo = []
+        scheduled_loops = []
         channels = self.client.config['channel']['ids']
         if channels and len(channels) > 1:
-            todo.append(self._loop_channel)
+            scheduled_loops.append(self._loop_channel)
         if self.client.config['checklist']:
-            todo.append(self._loop_checklist)
+            scheduled_loops.append(self._loop_checklist)
         if self.client.config['quest']:
-            todo.append(self._loop_quest)
+            scheduled_loops.append(self._loop_quest)
         if self.client.config['vote']:
-            todo.append(self._loop_vote)
+            scheduled_loops.append(self._loop_vote)
         if self.client.config['daily']:
-            todo.append(self._loop_daily)
+            scheduled_loops.append(self._loop_daily)
         if self.client.config['huntbot']:
-            todo.append(self._loop_huntbot)
+            scheduled_loops.append(self._loop_huntbot)
         spam = self.client.config['spam']
         if self.client.config['quest'] or spam['hunt'] or spam['battle'] or spam['owo/uwu']:
-            todo.append(self._loop_spam)
+            scheduled_loops.append(self._loop_spam)
         if self.client.config['gem']['glitch']:
-            todo.append(self._loop_glitch)
+            scheduled_loops.append(self._loop_glitch)
         gamble = self.client.config['gamble']
         if (
             self.client.config['quest']
@@ -54,13 +54,13 @@ class TaskManager:
             or gamble['coinflip']['mode'] or gamble['blackjack']['mode']
             or gamble['highlow']['mode']
         ):
-            todo.append(self._loop_gamble)
+            scheduled_loops.append(self._loop_gamble)
         if self.client.config['check_status']:
-            todo.append(self._loop_offline_check)
+            scheduled_loops.append(self._loop_offline_check)
 
-        for coro_func in todo:
+        for loop_factory in scheduled_loops:
             await asyncio.sleep(random.uniform(5, 10))
-            self._tasks.append(asyncio.create_task(coro_func()))
+            self._tasks.append(asyncio.create_task(loop_factory()))
 
         self.client.logger.debug(f'Initialized {len(self._tasks)} background task(s)')
 

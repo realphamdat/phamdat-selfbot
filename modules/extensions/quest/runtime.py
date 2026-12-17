@@ -14,7 +14,7 @@ def start():
     if _thread and _thread.is_alive():
         return
     _stop = threading.Event()
-    _thread = threading.Thread(target=main.main, args=(_stop,), name='quest', daemon=True)
+    _thread = threading.Thread(target=main.main, args=(_stop,), name='quest_runtime', daemon=True)
     _thread.start()
 
 

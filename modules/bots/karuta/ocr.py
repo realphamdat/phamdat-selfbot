@@ -164,8 +164,8 @@ def _read_lines(result, min_confidence):
         stripped = text.strip()
         if not stripped or float(confidence) < min_confidence:
             continue
-        ys = [point[1] for point in polygon]
-        spans.append((min(point[0] for point in polygon), (min(ys) + max(ys)) / 2.0, max(1.0, max(ys) - min(ys)), stripped))
+        y_coordinates = [point[1] for point in polygon]
+        spans.append((min(point[0] for point in polygon), (min(y_coordinates) + max(y_coordinates)) / 2.0, max(1.0, max(y_coordinates) - min(y_coordinates)), stripped))
     if not spans:
         return ''
     spans.sort(key=lambda item: item[1])

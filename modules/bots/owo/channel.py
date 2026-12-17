@@ -6,12 +6,12 @@ from modules.utils.component import Component
 
 class Channel:
     @staticmethod
-    def _rng(client):
-        rng = getattr(client, '_rng', None)
-        if rng is None:
-            rng = random.Random(os.urandom(32))
-            client._rng = rng
-        return rng
+    def _random_generator(client):
+        generator = getattr(client, '_random_generator', None)
+        if generator is None:
+            generator = random.Random(os.urandom(32))
+            client._random_generator = generator
+        return generator
 
     @staticmethod
     async def _resolve(client, channel_id):
@@ -38,7 +38,7 @@ class Channel:
         candidates = [int(channel_id) for channel_id in channels]
         free = [channel_id for channel_id in candidates if channel_id not in in_use] or candidates
 
-        client.current_channel_id = Channel._rng(client).choice(free)
+        client.current_channel_id = Channel._random_generator(client).choice(free)
         client.current_channel = await Channel._resolve(client, client.current_channel_id)
 
         if client.current_channel:
@@ -67,7 +67,7 @@ class Channel:
         if not available:
             return
 
-        client.current_channel_id = Channel._rng(client).choice(available)
+        client.current_channel_id = Channel._random_generator(client).choice(available)
         client.current_channel = await Channel._resolve(client, client.current_channel_id)
 
         if client.current_channel:

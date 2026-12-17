@@ -1,0 +1,2 @@
+# 1 channel id per line
+# CHANNEL_ID_HERE

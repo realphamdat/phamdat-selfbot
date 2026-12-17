@@ -12,11 +12,11 @@ logger = get_logger('onnx')
 
 
 class OnnxSolver:
-    def __init__(self, model_path, classes, size, conf):
+    def __init__(self, model_path, classes, size, confidence):
         self.model_path = model_path
         self.classes = classes
         self.size = size
-        self.conf = conf
+        self.confidence = confidence
         self.session = None
         self.lock = threading.Lock()
 
@@ -39,10 +39,10 @@ class OnnxSolver:
             tensor = np.expand_dims(np.transpose(np.asarray(canvas, dtype=np.float32) / 255.0, (2, 0, 1)), 0)
             rows = self.session.run(None, {self.session.get_inputs()[0].name: tensor})[0][0]
 
-        detections = [(float(conf), float(x1 + x2) / 2, self.classes[int(cls)]) for x1, _, x2, _, conf, cls in rows if conf >= self.conf]
+        detections = [(float(confidence), float(left_x + right_x) / 2, self.classes[int(class_index)]) for left_x, _, right_x, _, confidence, class_index in rows if confidence >= self.confidence]
         if max_count:
             detections = sorted(detections, reverse=True)[:max_count]
-        return ''.join(char for _, _, char in sorted(detections, key=lambda item: item[1]))
+        return ''.join(character for _, _, character in sorted(detections, key=lambda item: item[1]))
 
     async def solve(self, url, max_count=0):
         data = await http.fetch_bytes(url, timeout=15, attempts=http.DEFAULT_ATTEMPTS)

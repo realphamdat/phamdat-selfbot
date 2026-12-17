@@ -16,7 +16,7 @@ class Boss:
             url = getattr(media, 'url', None) or ''
             if placeholder and 'reward' in url:
                 return placeholder
-        return f'msg_{message.id}'
+        return f'message_{message.id}'
 
     @staticmethod
     async def handle(client, message):

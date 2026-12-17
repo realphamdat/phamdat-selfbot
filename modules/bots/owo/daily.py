@@ -10,9 +10,9 @@ from modules.utils.logger import format_duration
 class Daily:
     @staticmethod
     def reset_time(reset_at=0):
-        now_ts = time.time()
-        if reset_at > now_ts:
-            return int(reset_at - now_ts) + 60
+        current_time = time.time()
+        if reset_at > current_time:
+            return int(reset_at - current_time) + 60
 
         now = datetime.datetime.now(ZoneInfo('America/Los_Angeles'))
         reset = (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)

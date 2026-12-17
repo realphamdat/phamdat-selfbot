@@ -56,7 +56,7 @@
 .log-level.ERROR { color: var(--red); }
 .log-level.CRITICAL { color: #ff4d6d; font-weight: 700; text-decoration: underline; }
 .log-name { color: var(--text-muted); flex-shrink: 0; }
-.log-msg { color: var(--text-primary); flex: 1; }
+.log-message { color: var(--text-primary); flex: 1; }
 
 .filter-panel {
     border-bottom: 1px solid var(--border); padding: 12px 16px;
@@ -147,105 +147,131 @@
 {% endblock %}
 {% block extra_js %}
 <script>
-    const ALL_LEVELS = ['DEBUG','INFO','WARNING','ERROR','CRITICAL'];
-    const DEFAULT_LEVELS = ['INFO','WARNING','ERROR','CRITICAL'];
-    const chat = s => document.querySelector(s);
+    const ALL_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'];
+    const DEFAULT_LEVELS = ['INFO', 'WARNING', 'ERROR', 'CRITICAL'];
+    const selectElement = selector => document.querySelector(selector);
 
-    let isRunning=false, startTime=null, runtimeInterval=null, autoScroll=true;
-    let oldestLogSeq=null, loadingLogs=false, logEndReached=false;
-    let activeLevels=new Set(DEFAULT_LEVELS), knownNames=new Set(), activeNames=new Set();
-    let searchQuery='', searchMode='smart', searchTimer=null;
-    let maxRenderedSeq=0, initialLoaded=false, liveQueue=[], flushId=null;
-    const seenSeqs = new Set();
+    let isRunning = false;
+    let startTime = null;
+    let runtimeInterval = null;
+    let autoScroll = true;
+    let oldestLogSequence = null;
+    let loadingLogs = false;
+    let logEndReached = false;
+    let activeLevels = new Set(DEFAULT_LEVELS);
+    let knownNames = new Set();
+    let activeNames = new Set();
+    let searchQuery = '';
+    let searchMode = 'smart';
+    let searchTimer = null;
+    let maxRenderedSequence = 0;
+    let initialLoaded = false;
+    let liveQueue = [];
+    let flushTimer = null;
+    const seenSequences = new Set();
 
     const terminalBody = document.getElementById('terminalBody');
-    const mainBtn = document.getElementById('mainBtn');
-    const runtimeEl = document.getElementById('runtime');
-    const scrollLockBtn = document.getElementById('scrollLockBtn');
+    const mainButton = document.getElementById('mainBtn');
+    const runtimeElement = document.getElementById('runtime');
+    const scrollLockButton = document.getElementById('scrollLockBtn');
     const filterPanel = document.getElementById('filterPanel');
     const searchInput = document.getElementById('searchInput');
 
-    function toggleFilterPanel() { filterPanel.classList.toggle('open'); }
-
-    function makeChip(label, active, on) {
-        const c = document.createElement('span');
-        c.className = 'chip' + (active ? ' active' : '');
-        c.textContent = label;
-        c.onclick = on;
-        return c;
+    function toggleFilterPanel() {
+        filterPanel.classList.toggle('open');
     }
 
-    function toggleChips(boxSel, set, keys) {
-        chat(boxSel).querySelectorAll('.chip').forEach(c =>
-            c.classList.toggle('active', c.textContent === 'All' ? set.size === keys.length : set.has(c.dataset.key)));
+    function makeChip(label, active, onClick) {
+        const chip = document.createElement('span');
+        chip.className = 'chip' + (active ? ' active' : '');
+        chip.textContent = label;
+        chip.onclick = onClick;
+        return chip;
     }
+
+    function toggleChips(containerSelector, activeSet, keys) {
+        selectElement(containerSelector).querySelectorAll('.chip').forEach(chip =>
+            chip.classList.toggle('active', chip.textContent === 'All' ? activeSet.size === keys.length : activeSet.has(chip.dataset.key))
+        );
+    }
+
     const refreshLevelChips = () => toggleChips('#levelChips', activeLevels, ALL_LEVELS);
     const refreshNameChips = () => toggleChips('#nameChips', activeNames, [...knownNames]);
 
     function buildLevelChips() {
-        const box = chat('#levelChips');
-        box.innerHTML = '';
-        box.appendChild(makeChip('All', activeLevels.size === ALL_LEVELS.length, () => {
+        const container = selectElement('#levelChips');
+        container.innerHTML = '';
+        container.appendChild(makeChip('All', activeLevels.size === ALL_LEVELS.length, () => {
             if (activeLevels.size === ALL_LEVELS.length) activeLevels.clear();
-            else ALL_LEVELS.forEach(v => activeLevels.add(v));
-            refreshLevelChips(); applyFilters();
+            else ALL_LEVELS.forEach(level => activeLevels.add(level));
+            refreshLevelChips();
+            applyFilters();
         }));
         ALL_LEVELS.forEach(level => {
-            const c = makeChip(level, activeLevels.has(level), () => {
+            const chip = makeChip(level, activeLevels.has(level), () => {
                 activeLevels.has(level) ? activeLevels.delete(level) : activeLevels.add(level);
-                refreshLevelChips(); applyFilters();
+                refreshLevelChips();
+                applyFilters();
             });
-            c.dataset.key = level;
-            box.appendChild(c);
+            chip.dataset.key = level;
+            container.appendChild(chip);
         });
     }
 
-    function nameChip(name) {
-        const c = makeChip(name, activeNames.has(name), () => {
+    function createNameChip(name) {
+        const chip = makeChip(name, activeNames.has(name), () => {
             activeNames.has(name) ? activeNames.delete(name) : activeNames.add(name);
-            refreshNameChips(); applyFilters();
+            refreshNameChips();
+            applyFilters();
         });
-        c.dataset.key = name;
-        return c;
+        chip.dataset.key = name;
+        return chip;
     }
 
     function buildNameChips() {
-        const box = chat('#nameChips');
-        box.innerHTML = '';
+        const container = selectElement('#nameChips');
+        container.innerHTML = '';
         const names = [...knownNames];
-        box.appendChild(makeChip('All', activeNames.size === names.length, () => {
+        container.appendChild(makeChip('All', activeNames.size === names.length, () => {
             if (activeNames.size === names.length) activeNames.clear();
-            else names.forEach(n => activeNames.add(n));
-            refreshNameChips(); applyFilters();
+            else names.forEach(name => activeNames.add(name));
+            refreshNameChips();
+            applyFilters();
         }));
-        names.forEach(n => box.appendChild(nameChip(n)));
+        names.forEach(name => container.appendChild(createNameChip(name)));
     }
 
     function registerName(name) {
         if (knownNames.has(name)) return;
         knownNames.add(name);
         activeNames.add(name);
-        if (chat('#nameChips').children.length) chat('#nameChips').appendChild(nameChip(name));
+        const container = selectElement('#nameChips');
+        if (container.children.length) container.appendChild(createNameChip(name));
     }
 
     function setSearchMode(mode) {
         searchMode = mode;
-        chat('#smartBtn').classList.toggle('active', mode === 'smart');
-        chat('#strictBtn').classList.toggle('active', mode === 'strict');
+        selectElement('#smartBtn').classList.toggle('active', mode === 'smart');
+        selectElement('#strictBtn').classList.toggle('active', mode === 'strict');
         applyFilters();
     }
 
-    function matchesFilter(e) {
-        if (!activeLevels.has(e.level) || !activeNames.has(e.name)) return false;
+    function matchesFilter(entry) {
+        if (!activeLevels.has(entry.level) || !activeNames.has(entry.name)) return false;
         return !searchQuery || (searchMode === 'smart'
-            ? e.message.toLowerCase().includes(searchQuery.toLowerCase())
-            : e.message.includes(searchQuery));
+            ? entry.message.toLowerCase().includes(searchQuery.toLowerCase())
+            : entry.message.includes(searchQuery));
     }
 
     function applyFilters() {
         searchQuery = searchInput.value.trim();
-        terminalBody.querySelectorAll('.log-line').forEach(l =>
-            l.classList.toggle('hidden', !matchesFilter({ level: l.dataset.level, name: l.dataset.name, message: l.dataset.msg })));
+        terminalBody.querySelectorAll('.log-line').forEach(line =>
+            line.classList.toggle('hidden', !matchesFilter({
+                level: line.dataset.level,
+                name: line.dataset.name,
+                message: line.dataset.message,
+            }))
+        );
     }
 
     function onSearchInput() {
@@ -253,39 +279,44 @@
         searchTimer = setTimeout(applyFilters, 120);
     }
 
-    function createLogLine(e) {
-        const l = document.createElement('div');
-        l.className = 'log-line';
-        Object.assign(l.dataset, { level: e.level, name: e.name, msg: e.message, seq: e.seq });
-        if (!matchesFilter(e)) l.classList.add('hidden');
-        l.innerHTML = `<span class="log-time">${e.time}</span><span class="log-level ${e.level}">${e.level}</span><span class="log-name">[${escapeHtml(e.name)}]</span><span class="log-msg">${escapeHtml(e.message)}</span>`;
-        return l;
+    function createLogLine(entry) {
+        const line = document.createElement('div');
+        line.className = 'log-line';
+        Object.assign(line.dataset, {
+            level: entry.level,
+            name: entry.name,
+            message: entry.message,
+            seq: entry.seq,
+        });
+        if (!matchesFilter(entry)) line.classList.add('hidden');
+        line.innerHTML = `<span class="log-time">${entry.time}</span><span class="log-level ${entry.level}">${entry.level}</span><span class="log-name">[${escapeHtml(entry.name)}]</span><span class="log-message">${escapeHtml(entry.message)}</span>`;
+        return line;
     }
 
     function renderBatch(entries, prepend = false) {
-        const frag = document.createDocumentFragment();
+        const fragment = document.createDocumentFragment();
         let added = 0;
-        for (const e of entries) {
-            if (seenSeqs.has(e.seq)) continue;
-            seenSeqs.add(e.seq);
-            maxRenderedSeq = Math.max(maxRenderedSeq, e.seq);
-            registerName(e.name);
-            frag.appendChild(createLogLine(e));
+        for (const entry of entries) {
+            if (seenSequences.has(entry.seq)) continue;
+            seenSequences.add(entry.seq);
+            maxRenderedSequence = Math.max(maxRenderedSequence, entry.seq);
+            registerName(entry.name);
+            fragment.appendChild(createLogLine(entry));
             added++;
         }
         if (!added) return;
-        if (prepend) terminalBody.insertBefore(frag, terminalBody.firstChild);
-        else terminalBody.appendChild(frag);
+        if (prepend) terminalBody.insertBefore(fragment, terminalBody.firstChild);
+        else terminalBody.appendChild(fragment);
         trimOverflow();
     }
 
-    function queueLog(e) {
-        liveQueue.push(e);
-        if (flushId === null) flushId = setTimeout(flushLive, 70);
+    function queueLog(entry) {
+        liveQueue.push(entry);
+        if (flushTimer === null) flushTimer = setTimeout(flushLive, 70);
     }
 
     function flushLive() {
-        flushId = null;
+        flushTimer = null;
         const batch = liveQueue;
         liveQueue = [];
         renderBatch(batch);
@@ -295,8 +326,8 @@
     function trimOverflow() {
         while (terminalBody.children.length > 15000) terminalBody.removeChild(terminalBody.firstChild);
         if (terminalBody.children.length >= 15000) {
-            seenSeqs.clear();
-            terminalBody.querySelectorAll('.log-line').forEach(l => seenSeqs.add(Number(l.dataset.seq)));
+            seenSequences.clear();
+            terminalBody.querySelectorAll('.log-line').forEach(line => seenSequences.add(Number(line.dataset.seq)));
         }
     }
 
@@ -304,7 +335,7 @@
         if (!initialLoaded) return;
         const atBottom = autoScroll;
         try {
-            let cursor = maxRenderedSeq;
+            let cursor = maxRenderedSequence;
             while (true) {
                 const data = await api(`/api/logs?limit=1000&after=${cursor}`);
                 const logs = data.logs || [];
@@ -314,44 +345,48 @@
                 cursor = logs[logs.length - 1].seq;
                 if (!data.has_more || logs.length < 1000) break;
             }
-        } catch (e) {}
+        } catch (error) {}
         if (atBottom) scrollToBottom();
     }
     socket.on('connect', resyncTail);
 
-    function updateOldestSeq(logs) {
-        if (logs.length) oldestLogSeq = oldestLogSeq === null ? logs[0].seq : Math.min(oldestLogSeq, logs[0].seq);
+    function updateOldestSequence(logs) {
+        if (logs.length) {
+            oldestLogSequence = oldestLogSequence === null ? logs[0].seq : Math.min(oldestLogSequence, logs[0].seq);
+        }
     }
 
     async function loadOlderLogs() {
-        if (loadingLogs || logEndReached || oldestLogSeq === null) return;
+        if (loadingLogs || logEndReached || oldestLogSequence === null) return;
         loadingLogs = true;
-        const top = terminalBody.scrollHeight;
-        const data = await api(`/api/logs?limit=1000&before=${oldestLogSeq}`);
+        const previousHeight = terminalBody.scrollHeight;
+        const data = await api(`/api/logs?limit=1000&before=${oldestLogSequence}`);
         renderBatch(data.logs, true);
-        updateOldestSeq(data.logs);
-        terminalBody.scrollTop = terminalBody.scrollHeight - top;
+        updateOldestSequence(data.logs);
+        terminalBody.scrollTop = terminalBody.scrollHeight - previousHeight;
         if (!data.has_more) logEndReached = true;
         loadingLogs = false;
         if (data.logs.length && !logEndReached && terminalBody.scrollTop <= 20) loadOlderLogs();
     }
 
-    function scrollToBottom() { terminalBody.scrollTop = terminalBody.scrollHeight; }
+    function scrollToBottom() {
+        terminalBody.scrollTop = terminalBody.scrollHeight;
+    }
 
     function toggleScrollLock() {
         autoScroll = !autoScroll;
-        scrollLockBtn.style.opacity = autoScroll ? '1' : '0.4';
+        scrollLockButton.style.opacity = autoScroll ? '1' : '0.4';
         if (autoScroll) scrollToBottom();
     }
 
-    async function init() {
+    async function initializeTerminal() {
         const status = await api('/api/status');
         setRunning(status.running, status.start_time ? status.start_time * 1000 : null);
         const data = await api('/api/logs?limit=1000');
         knownNames = new Set(data.names);
         activeNames = new Set(data.names);
         renderBatch(data.logs);
-        updateOldestSeq(data.logs);
+        updateOldestSequence(data.logs);
         logEndReached = !data.has_more;
         scrollToBottom();
         buildLevelChips();
@@ -362,21 +397,34 @@
     function setRunning(running, start) {
         isRunning = running;
         startTime = start;
-        mainBtn.textContent = running ? 'Stop' : 'Start';
-        mainBtn.className = running ? 'btn-main stop' : 'btn-main start';
+        mainButton.textContent = running ? 'Stop' : 'Start';
+        mainButton.className = running ? 'btn-main stop' : 'btn-main start';
         if (running) startRuntimeCounter();
-        else { stopRuntimeCounter(); runtimeEl.textContent = '00:00:00'; }
+        else {
+            stopRuntimeCounter();
+            runtimeElement.textContent = '00:00:00';
+        }
     }
 
     async function toggleBot() {
         if (isRunning) {
             showConfirm('Stop', 'Stop all bots and reset everything?', async () => {
-                const res = await api('/api/stop', 'POST');
-                res.ok ? setRunning(false, null) || showToast('Stopped', 'success') : showToast(res.error || 'Failed', 'error');
+                const response = await api('/api/stop', 'POST');
+                if (response.ok) {
+                    setRunning(false, null);
+                    showToast('Stopped', 'success');
+                } else {
+                    showToast(response.error || 'Failed', 'error');
+                }
             });
         } else {
-            const res = await api('/api/start', 'POST');
-            res.ok ? setRunning(true, Date.now()) || showToast('Started', 'success') : showToast(res.error || 'Failed', 'error');
+            const response = await api('/api/start', 'POST');
+            if (response.ok) {
+                setRunning(true, Date.now());
+                showToast('Started', 'success');
+            } else {
+                showToast(response.error || 'Failed', 'error');
+            }
         }
     }
 
@@ -384,18 +432,25 @@
         stopRuntimeCounter();
         runtimeInterval = setInterval(() => {
             if (!startTime) return;
-            const d = Math.floor((Date.now() - startTime) / 1000);
-            runtimeEl.textContent = [d / 3600, d % 3600 / 60, d % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':');
+            const elapsed = Math.floor((Date.now() - startTime) / 1000);
+            runtimeElement.textContent = [elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60]
+                .map(unit => String(Math.floor(unit)).padStart(2, '0'))
+                .join(':');
         }, 1000);
     }
 
     function stopRuntimeCounter() {
-        if (runtimeInterval) { clearInterval(runtimeInterval); runtimeInterval = null; }
+        if (runtimeInterval) {
+            clearInterval(runtimeInterval);
+            runtimeInterval = null;
+        }
     }
 
     socket.on('log', queueLog);
-    terminalBody.addEventListener('scroll', () => { if (terminalBody.scrollTop <= 20) loadOlderLogs(); });
+    terminalBody.addEventListener('scroll', () => {
+        if (terminalBody.scrollTop <= 20) loadOlderLogs();
+    });
 
-    init();
+    initializeTerminal();
 </script>
 {% endblock %}

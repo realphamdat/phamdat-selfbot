@@ -23,22 +23,22 @@ def _ensure_yolo_modules(torch, nn):
         if _runtime_ready:
             return
 
-        def fuse_conv_and_bn(conv, bn):
+        def fuse_conv_and_bn(convolution, batch_norm):
             fused = nn.Conv2d(
-                conv.in_channels,
-                conv.out_channels,
-                kernel_size=conv.kernel_size,
-                stride=conv.stride,
-                padding=conv.padding,
-                dilation=conv.dilation,
-                groups=conv.groups,
+                convolution.in_channels,
+                convolution.out_channels,
+                kernel_size=convolution.kernel_size,
+                stride=convolution.stride,
+                padding=convolution.padding,
+                dilation=convolution.dilation,
+                groups=convolution.groups,
                 bias=True,
             ).requires_grad_(False)
-            weight_conv = conv.weight.clone().view(conv.out_channels, -1)
-            weight_bn = torch.diag(bn.weight.div(torch.sqrt(bn.eps + bn.running_var)))
+            weight_conv = convolution.weight.clone().view(convolution.out_channels, -1)
+            weight_bn = torch.diag(batch_norm.weight.div(torch.sqrt(batch_norm.eps + batch_norm.running_var)))
             fused.weight.copy_(torch.mm(weight_bn, weight_conv).view(fused.weight.shape))
-            bias_conv = torch.zeros(conv.weight.size(0), device=conv.weight.device) if conv.bias is None else conv.bias
-            bias_bn = bn.bias - bn.weight.mul(bn.running_mean).div(torch.sqrt(bn.running_var + bn.eps))
+            bias_conv = torch.zeros(convolution.weight.size(0), device=convolution.weight.device) if convolution.bias is None else convolution.bias
+            bias_bn = batch_norm.bias - batch_norm.weight.mul(batch_norm.running_mean).div(torch.sqrt(batch_norm.running_var + batch_norm.eps))
             fused.bias.copy_(torch.mm(weight_bn, bias_conv.reshape(-1, 1)).reshape(-1) + bias_bn)
             return fused
 
@@ -125,11 +125,11 @@ def _ensure_yolo_modules(torch, nn):
 
 
 class YoloSolver:
-    def __init__(self, model_path, size=640, conf=0.25, iou=0.45):
+    def __init__(self, model_path, size=640, confidence=0.25, iou_threshold=0.45):
         self.model_path = model_path
         self.size = size
-        self.conf = conf
-        self.iou = iou
+        self.confidence = confidence
+        self.iou_threshold = iou_threshold
         self.network = None
         self.names = None
         self.stride = 32
@@ -177,13 +177,13 @@ class YoloSolver:
             with torch.inference_mode():
                 predictions = self.network(tensor)[0]
 
-        predictions = predictions[predictions[:, 4] > self.conf]
+        predictions = predictions[predictions[:, 4] > self.confidence]
         if not predictions.shape[0]:
             return ''
 
         class_scores = predictions[:, 5:] * predictions[:, 4:5]
         scores, class_ids = class_scores.max(1)
-        valid = scores > self.conf
+        valid = scores > self.confidence
         predictions, scores, class_ids = predictions[valid], scores[valid], class_ids[valid]
         if not predictions.shape[0]:
             return ''
@@ -193,7 +193,7 @@ class YoloSolver:
             (center_x - box_width / 2, center_y - box_height / 2, center_x + box_width / 2, center_y + box_height / 2),
             1,
         )
-        keep = torchvision.ops.nms(boxes, scores, self.iou)
+        keep = torchvision.ops.nms(boxes, scores, self.iou_threshold)
         if max_count:
             keep = keep[:max_count]
         boxes = boxes[keep]

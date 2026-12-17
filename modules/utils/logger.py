@@ -4,7 +4,7 @@ import sys
 import time
 from collections import deque
 
-_ws_handler = None
+_websocket_handler = None
 _streams_hooked = False
 _ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
 
@@ -12,14 +12,14 @@ _ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
 def format_duration(seconds):
     total = max(0, int(round(float(seconds))))
     hours, remainder = divmod(total, 3600)
-    minutes, secs = divmod(remainder, 60)
+    minutes, remaining_seconds = divmod(remainder, 60)
     parts = []
     if hours:
         parts.append(f'{hours}h')
     if minutes:
         parts.append(f'{minutes}m')
-    if secs or not parts:
-        parts.append(f'{secs}s')
+    if remaining_seconds or not parts:
+        parts.append(f'{remaining_seconds}s')
     return ' '.join(parts)
 
 
@@ -31,8 +31,8 @@ class WebSocketHandler(logging.Handler):
         self.socketio = None
         self.seq = 0
 
-    def set_socketio(self, sio):
-        self.socketio = sio
+    def set_socketio(self, socketio):
+        self.socketio = socketio
 
     def emit(self, record):
         try:
@@ -88,22 +88,22 @@ class TerminalStream:
             line, self.line = self.line.split('\n', 1)
             cleaned = _ANSI_ESCAPE.sub('', line).strip()
             if cleaned:
-                get_ws_handler().push(self.level, 'terminal', cleaned)
+                get_websocket_handler().push(self.level, 'terminal', cleaned)
 
     def flush(self):
         self.stream.flush()
         cleaned = _ANSI_ESCAPE.sub('', self.line).strip()
         if cleaned:
-            get_ws_handler().push(self.level, 'terminal', cleaned)
+            get_websocket_handler().push(self.level, 'terminal', cleaned)
         self.line = ''
 
 
-def get_ws_handler():
-    global _ws_handler
-    if _ws_handler is None:
-        _ws_handler = WebSocketHandler()
-        _ws_handler.setFormatter(logging.Formatter('%(message)s'))
-    return _ws_handler
+def get_websocket_handler():
+    global _websocket_handler
+    if _websocket_handler is None:
+        _websocket_handler = WebSocketHandler()
+        _websocket_handler.setFormatter(logging.Formatter('%(message)s'))
+    return _websocket_handler
 
 
 def setup_logging():
@@ -127,7 +127,7 @@ def setup_logging():
         datefmt='%H:%M:%S',
     ))
 
-    handler = get_ws_handler()
+    handler = get_websocket_handler()
     handler.setLevel(logging.DEBUG)
 
     root.addHandler(console)

@@ -1,7 +1,7 @@
-from modules.utils.logger import setup_logging, get_logger, get_ws_handler
-from modules.utils.ws import set_socketio
+from app import run_server, set_bot_manager, socketio
 from bot import BotManager
-from app import socketio, set_bot_manager, run_server
+from modules.utils.logger import get_logger, get_websocket_handler, setup_logging
+from modules.utils.websocket import set_socketio
 
 
 def main():
@@ -10,7 +10,7 @@ def main():
     logger.info('Starting')
 
     set_socketio(socketio)
-    get_ws_handler().set_socketio(socketio)
+    get_websocket_handler().set_socketio(socketio)
 
     bot_manager = BotManager()
     bot_manager.boot()

@@ -2,7 +2,7 @@ import random
 import threading
 import time
 
-from modules.utils import solver, ws
+from modules.utils import solver, websocket
 from modules.utils.data_store import read_json, write_json
 from modules.utils.webhook import DiscordWebhook
 
@@ -105,10 +105,10 @@ async def notify(client, captcha_type, message_url, data, expires_in=None):
         'wrong_answers': [],
     }
     add(client.bot_name, user.id, payload)
-    ws.emit('captcha_config', {'auto_open': solver.is_auto_open()})
-    ws.emit('captcha_new', payload)
-    ws.emit('captcha_count', {'count': count()})
-    ws.emit('notification', {'title': f'Captcha [{client.bot_name}] - {user.display_name}', 'body': f'{captcha_type} captcha detected!', 'tag': f'captcha-{user.id}'})
+    websocket.emit('captcha_config', {'auto_open': solver.is_auto_open()})
+    websocket.emit('captcha_new', payload)
+    websocket.emit('captcha_count', {'count': count()})
+    websocket.emit('notification', {'title': f'Captcha [{client.bot_name}] - {user.display_name}', 'body': f'{captcha_type} captcha detected!', 'tag': f'captcha_{user.id}'})
     client.logger.debug(f'Captcha queued on web UI ({captcha_type})')
 
     webhook = (read_json('data/settings.json', {}) or {}).get('discord_webhook')
@@ -125,5 +125,5 @@ async def notify(client, captcha_type, message_url, data, expires_in=None):
 
 def resolve(bot, user_id, action='solved'):
     remove(bot, user_id)
-    ws.emit('captcha_update', {'id': _key(bot, user_id), 'bot': bot, 'action': action})
-    ws.emit('captcha_count', {'count': count()})
+    websocket.emit('captcha_update', {'id': _key(bot, user_id), 'bot': bot, 'action': action})
+    websocket.emit('captcha_count', {'count': count()})

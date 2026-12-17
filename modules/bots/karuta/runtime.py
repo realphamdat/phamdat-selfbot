@@ -13,6 +13,8 @@ from modules.utils.logger import get_logger
 
 logger = get_logger('karuta')
 
+PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
+
 loop = None
 thread = None
 clients = []
@@ -27,13 +29,13 @@ def _uses_ocr(config):
 def _load_config_and_tokens():
     raw_config = read_json('data/bots/karuta.json', {}) or {}
     config = deep_merge(KARUTA_DEFAULT_CONFIG, raw_config if isinstance(raw_config, dict) else {})
-    tokens = [token for token in read_lines('data/bots/karuta/token.txt') if token and token != 'token']
+    tokens = [token for token in read_lines('data/bots/karuta/tokens.txt') if token and token not in PLACEHOLDER_TOKENS]
     return config, tokens
 
 
 def _load_full_state():
     config, tokens = _load_config_and_tokens()
-    cards = read_lines('data/bots/karuta/card.txt')
+    cards = read_lines('data/bots/karuta/cards.txt')
     return config, tokens, cards
 
 

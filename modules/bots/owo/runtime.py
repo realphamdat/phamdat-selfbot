@@ -3,15 +3,17 @@ import threading
 
 import discord
 
-from modules.utils.data_store import read_json, deep_merge
-from modules.utils import cache
-from modules.utils.logger import get_logger
+from modules.bots.owo.captcha import Captcha
 from modules.bots.owo.client import OWOClient
 from modules.bots.owo.default import OWO_DEFAULT_CONFIG
-from modules.bots.owo.captcha import Captcha
 from modules.bots.owo.interaction import Interaction
+from modules.utils import cache
+from modules.utils.data_store import deep_merge, read_json
+from modules.utils.logger import get_logger
 
 logger = get_logger('owo')
+
+PLACEHOLDER_TOKENS = {'token', 'DISCORD_TOKEN_HERE'}
 
 loop = None
 thread = None
@@ -26,7 +28,7 @@ def _raw_accounts():
     return {
         token: config
         for token, config in raw.items()
-        if token and token != 'token' and isinstance(config, dict)
+        if token and token not in PLACEHOLDER_TOKENS and isinstance(config, dict)
     }
 
 

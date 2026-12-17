@@ -5,11 +5,11 @@ import re
 import aiohttp
 import discord
 
-from modules.utils import cache, http, ws
+from modules.utils import cache, http, websocket
 from modules.utils.logger import format_duration
 from modules.utils.yolo import YoloSolver
 
-_solver = YoloSolver('assets/models/pokemeow_captcha.pt', size=640, conf=0.25, iou=0.45)
+_solver = YoloSolver('assets/models/pokemeow_captcha.pt', size=640, confidence=0.25, iou_threshold=0.45)
 
 
 class Captcha:
@@ -144,7 +144,7 @@ class Captcha:
         if new_url:
             patch['data'] = {'render_type': 'image_input', 'image_url': new_url, 'length': '?'}
         cache.update(client.bot_name, client.user.id, patch)
-        ws.emit('captcha_update', {
+        websocket.emit('captcha_update', {
             'id': f'{client.bot_name}_{client.user.id}',
             'bot': client.bot_name,
             'action': 'wrong',
