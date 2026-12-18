@@ -1,5 +1,8 @@
 import asyncio
 import random
+import time
+
+from modules.bots.owo.quest import Quest
 
 
 class Spam:
@@ -7,9 +10,11 @@ class Spam:
     async def send_owo(client):
         if not client.can_run() or not client.current_channel:
             return
-        say = random.choice(['owo', 'uwu'])
+        say = 'owo' if client.quest_flags.get('owo') else random.choice(['owo', 'uwu'])
         await client.current_channel.send(say)
         client.logger.info(f'Sent {say}')
+        if say == 'owo':
+            Quest.record_progress(client, 'owo', 1)
 
     @staticmethod
     async def send_hunt(client):
@@ -24,6 +29,7 @@ class Spam:
             return
         if client.block_battle:
             return
+        client.interaction_cooldown['battle'] = time.time() + 16
         await client.current_channel.send(f'{client.prefix}b')
         client.logger.info(f'Sent {client.prefix}b')
 

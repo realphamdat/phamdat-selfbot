@@ -1,3 +1,11 @@
+import asyncio
+import random
+
+import discord
+
+from modules.utils.http import DEFAULT_ATTEMPTS
+
+
 def _children(node):
     yield from getattr(node, 'children', None) or ()
     yield from getattr(node, 'components', None) or ()
@@ -42,3 +50,43 @@ class Component:
             media = getattr(node, 'media', None)
             if media is not None:
                 yield media
+
+    @staticmethod
+    async def click_until(client, message, find_button, is_done, attempts=DEFAULT_ATTEMPTS):
+        for attempt in range(attempts):
+            button = find_button(message)
+            if button is None:
+                return message, is_done(message)
+
+            await asyncio.sleep(random.uniform(0.6, 1.1))
+            waiter = asyncio.create_task(client.wait_for(
+                'raw_message_edit',
+                check=lambda raw: raw.message_id == message.id,
+                timeout=8,
+            ))
+            try:
+                await button.click()
+            except discord.HTTPException:
+                waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+            else:
+                try:
+                    raw = await waiter
+                    updated = getattr(raw, 'message', None)
+                    if updated is not None:
+                        message = updated
+                except asyncio.TimeoutError:
+                    pass
+
+            if not is_done(message):
+                try:
+                    message = await message.channel.fetch_message(message.id)
+                except discord.HTTPException:
+                    pass
+
+            if is_done(message):
+                return message, True
+            if attempt + 1 < attempts:
+                await asyncio.sleep(random.uniform(1.0, 2.0))
+
+        return message, is_done(message)

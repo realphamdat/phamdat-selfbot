@@ -488,91 +488,121 @@ async def _try_delete_turn(channel_id, members, history, async_stop):
     return await entry['account'].delete_chat(channel_id, entry['message_id'], async_stop)
 
 
-async def run_channel(channel_id, accounts, message_deck, async_stop):
+async def _run_turn(channel_id, state, members, message_deck, async_stop):
+    history = state['history']
+    roll = random.random()
+    side_status = None
+    if roll < 0.14:
+        side_status = await _try_reaction_turn(channel_id, members, history, async_stop)
+    elif roll < 0.22:
+        side_status = await _try_edit_turn(channel_id, members, history, message_deck, async_stop)
+    elif roll < 0.28:
+        side_status = await _try_delete_turn(channel_id, members, history, async_stop)
+
+    if side_status is not None:
+        if side_status in ('stopped', 'channel_not_found'):
+            return side_status
+        return 'stopped' if await sleep_or_stop(async_stop, random.uniform(*SIDE_ACTION_DELAY)) else None
+
+    deck = [account for account in state['deck'] if account in members]
+    if not deck:
+        deck = list(members)
+        random.shuffle(deck)
+        if len(deck) > 1 and deck[0] is state['last_speaker']:
+            swap_index = random.randrange(1, len(deck))
+            deck[0], deck[swap_index] = deck[swap_index], deck[0]
+    state['deck'] = deck
+
+    speaker = await _pick_next_speaker(deck, members, state['last_speaker'], channel_id, async_stop)
+    if speaker is None or async_stop.is_set():
+        return 'stopped'
+    if speaker.disabled:
+        return None
+
+    reply_entry = _pick_reply_entry(history, speaker, solo=(len(members) == 1))
+    reply_message_id = reply_entry['message_id'] if reply_entry is not None else None
+    content = message_deck.next_message()
+    outcome, sent_message = await speaker.send_chat(
+        channel_id, content, async_stop, reply_message_id=reply_message_id
+    )
+
+    if outcome in ('stopped', 'channel_not_found'):
+        return outcome
+    if outcome in ('forbidden', 'account_disabled', 'slowmode'):
+        return None
+    if outcome != 'sent':
+        return 'stopped' if await sleep_or_stop(async_stop, random.uniform(2.0, 4.0)) else None
+
+    state['last_speaker'] = speaker
+    if sent_message is not None:
+        history.append({
+            'message_id': sent_message.id,
+            'account': speaker,
+            'content': content,
+            'edited': False,
+            'reactions': set(),
+        })
+    delay_bounds = MULTI_TURN_DELAY if len(members) > 1 else SOLO_TURN_DELAY
+    return 'stopped' if await sleep_or_stop(async_stop, random.uniform(*delay_bounds)) else None
+
+
+async def run_chat(channel_ids, accounts, message_deck, async_stop):
     if await sleep_or_stop(async_stop, random.uniform(0.2, 1.5)):
         return
 
-    members = list(accounts)
-    deck = []
-    history = collections.deque(maxlen=HISTORY_LIMIT)
-    last_speaker = None
+    states = {
+        channel_id: {'history': collections.deque(maxlen=HISTORY_LIMIT), 'deck': [], 'last_speaker': None}
+        for channel_id in channel_ids
+    }
+    channel_deck = []
+    last_channel_id = None
 
-    while not async_stop.is_set():
-        members = [
-            account for account in members
-            if not account.disabled and channel_id not in account._inaccessible_channels
-        ]
-        if not members:
+    while states and not async_stop.is_set():
+        members_by_channel = {}
+        for channel_id in list(states):
+            members = [
+                account for account in accounts
+                if not account.disabled and channel_id not in account._inaccessible_channels
+            ]
+            if members:
+                members_by_channel[channel_id] = members
+                continue
             logger.warning(f'No active accounts remaining for channel {channel_id}')
+            del states[channel_id]
+        if not states:
             return
 
-        roll = random.random()
-        side_status = None
-        if roll < 0.14:
-            side_status = await _try_reaction_turn(channel_id, members, history, async_stop)
-        elif roll < 0.22:
-            side_status = await _try_edit_turn(channel_id, members, history, message_deck, async_stop)
-        elif roll < 0.28:
-            side_status = await _try_delete_turn(channel_id, members, history, async_stop)
-
-        if side_status is not None:
-            if side_status == 'stopped':
-                return
-            if side_status == 'channel_not_found':
-                logger.error(f'Channel {channel_id} not found, stopping channel worker')
-                return
-            if await sleep_or_stop(async_stop, random.uniform(*SIDE_ACTION_DELAY)):
+        now = time.time()
+        ready = [
+            channel_id for channel_id, members in members_by_channel.items()
+            if any(account.ready_at(channel_id) <= now for account in members)
+        ]
+        if not ready:
+            soonest = min(
+                account.ready_at(channel_id)
+                for channel_id, members in members_by_channel.items()
+                for account in members
+            )
+            if await sleep_or_stop(async_stop, soonest - now):
                 return
             continue
 
-        deck = [account for account in deck if account in members]
-        if not deck:
-            deck = list(members)
-            random.shuffle(deck)
-            if len(deck) > 1 and deck[0] is last_speaker:
-                swap_index = random.randrange(1, len(deck))
-                deck[0], deck[swap_index] = deck[swap_index], deck[0]
+        channel_deck = [channel_id for channel_id in channel_deck if channel_id in ready]
+        if not channel_deck:
+            channel_deck = list(ready)
+            random.shuffle(channel_deck)
+            if len(channel_deck) > 1 and channel_deck[0] == last_channel_id:
+                swap_index = random.randrange(1, len(channel_deck))
+                channel_deck[0], channel_deck[swap_index] = channel_deck[swap_index], channel_deck[0]
+        channel_id = channel_deck.pop(0)
+        last_channel_id = channel_id
 
-        speaker = await _pick_next_speaker(deck, members, last_speaker, channel_id, async_stop)
-        if speaker is None or async_stop.is_set():
+        status = await _run_turn(channel_id, states[channel_id], members_by_channel[channel_id], message_deck, async_stop)
+        if status == 'stopped':
             return
-        if speaker.disabled:
-            continue
-
-        reply_entry = _pick_reply_entry(history, speaker, solo=(len(members) == 1))
-        reply_message_id = reply_entry['message_id'] if reply_entry is not None else None
-        content = message_deck.next_message()
-        outcome, sent_message = await speaker.send_chat(
-            channel_id, content, async_stop, reply_message_id=reply_message_id
-        )
-
-        if outcome == 'stopped':
-            return
-        if outcome == 'channel_not_found':
-            logger.error(f'Channel {channel_id} not found, stopping channel worker')
-            return
-        if outcome in ('forbidden', 'account_disabled'):
-            continue
-        if outcome == 'slowmode':
-            if len(members) > 1 and await sleep_or_stop(async_stop, random.uniform(0.5, 1.2)):
-                return
-            continue
-        if outcome == 'sent':
-            last_speaker = speaker
-            if sent_message is not None:
-                history.append({
-                    'message_id': sent_message.id,
-                    'account': speaker,
-                    'content': content,
-                    'edited': False,
-                    'reactions': set(),
-                })
-            delay_bounds = MULTI_TURN_DELAY if len(members) > 1 else SOLO_TURN_DELAY
-            if await sleep_or_stop(async_stop, random.uniform(*delay_bounds)):
-                return
-            continue
-        if await sleep_or_stop(async_stop, random.uniform(2.0, 4.0)):
-            return
+        if status == 'channel_not_found':
+            logger.error(f'Channel {channel_id} not found, skipping channel')
+            del states[channel_id]
 
 
 async def _connect_account(account, token, index):
@@ -664,14 +694,11 @@ async def _main_async(stop_event):
             return
 
         message_deck = MessageDeck(messages)
-        channel_tasks = [
-            asyncio.create_task(
-                run_channel(channel_id, accounts, message_deck, async_stop),
-                name=f'chat_channel_{channel_id}',
-            )
-            for channel_id in channels
-        ]
-        await _await_or_stop(channel_tasks, async_stop)
+        chat_task = asyncio.create_task(
+            run_chat(channels, accounts, message_deck, async_stop),
+            name='chat_channels',
+        )
+        await _await_or_stop([chat_task], async_stop)
     finally:
         async_stop.set()
         if not bridge_task.done():

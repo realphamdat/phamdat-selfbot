@@ -6,6 +6,7 @@ import time
 import discord
 
 from modules.bots.owo.daily import Daily
+from modules.bots.owo.quest import Quest
 from modules.utils.component import Component
 from modules.utils.logger import format_duration
 
@@ -23,12 +24,16 @@ class Gamble:
         if message.channel.id != client.current_channel_id or str(client.nickname) not in message.content:
             return
 
+        slot_config = client.config['gamble']['slot']
+        bet = client.bet_slot if slot_config['mode'] else 1
         content = message.content
         if 'won nothing' in content:
             if not Gamble._mark_seen(client, ('slot', message.id)):
                 return
-            client.logger.info(f'Slot lost {client.bet_slot}')
-            client.bet_slot *= int(client.config['gamble']['slot']['rate'])
+            client.logger.info(f'Slot lost {bet}')
+            if slot_config['mode']:
+                client.bet_slot *= int(slot_config['rate'])
+            Quest.record_progress(client, 'gamble', 1)
             return
 
         match = re.search(r'and won (?:<:[^:]+:\d+>\s*)?\*{0,2}([\d,]+)\*{0,2}', content)
@@ -36,29 +41,37 @@ class Gamble:
             if not Gamble._mark_seen(client, ('slot', message.id)):
                 return
             won = int(match.group(1).replace(',', ''))
-            if won <= client.bet_slot:
-                client.logger.info(f'Slot draw {client.bet_slot} (x1)')
+            if won <= bet:
+                client.logger.info(f'Slot draw {bet} (x1)')
             else:
-                multiplier = round(won / max(1, client.bet_slot), 1)
+                multiplier = round(won / max(1, bet), 1)
                 client.logger.info(f'Slot won {won} (x{multiplier:g})')
-                client.bet_slot = int(client.config['gamble']['slot']['bet'])
+                if slot_config['mode']:
+                    client.bet_slot = int(slot_config['bet'])
+            Quest.record_progress(client, 'gamble', 1)
 
     @staticmethod
     def check_coinflip(client, message):
         if message.channel.id != client.current_channel_id or str(client.nickname) not in message.content:
             return
 
+        coinflip_config = client.config['gamble']['coinflip']
+        bet = client.bet_coinflip if coinflip_config['mode'] else 1
         lower = message.content.lower()
         if 'you lost' in lower or 'lost it all' in lower:
             if not Gamble._mark_seen(client, ('cf', message.id)):
                 return
-            client.logger.info(f'Coinflip lost {client.bet_coinflip}')
-            client.bet_coinflip *= int(client.config['gamble']['coinflip']['rate'])
+            client.logger.info(f'Coinflip lost {bet}')
+            if coinflip_config['mode']:
+                client.bet_coinflip *= int(coinflip_config['rate'])
+            Quest.record_progress(client, 'gamble', 1)
         elif 'you won' in lower:
             if not Gamble._mark_seen(client, ('cf', message.id)):
                 return
-            client.logger.info(f'Coinflip won {client.bet_coinflip}')
-            client.bet_coinflip = int(client.config['gamble']['coinflip']['bet'])
+            client.logger.info(f'Coinflip won {bet}')
+            if coinflip_config['mode']:
+                client.bet_coinflip = int(coinflip_config['bet'])
+            Quest.record_progress(client, 'gamble', 1)
 
     @staticmethod
     async def lottery(client):
@@ -95,28 +108,32 @@ class Gamble:
         client.logger.info(f'Lottery entered ({amount}, ends in {format_duration(wait)})')
 
     @staticmethod
-    async def play_slot(client):
+    async def play_slot(client, bet=None):
         if not client.can_run() or not client.current_channel:
             return
 
-        max_bet = int(client.config['gamble']['slot']['max'])
-        if client.bet_slot > max_bet:
-            client.bet_slot = int(client.config['gamble']['slot']['bet'])
+        if bet is None:
+            max_bet = int(client.config['gamble']['slot']['max'])
+            if client.bet_slot > max_bet:
+                client.bet_slot = int(client.config['gamble']['slot']['bet'])
+            bet = client.bet_slot
 
-        await client.current_channel.send(f'{client.prefix}s {client.bet_slot}')
-        client.logger.debug(f'Sent {client.prefix}s {client.bet_slot}')
+        await client.current_channel.send(f'{client.prefix}s {bet}')
+        client.logger.debug(f'Sent {client.prefix}s {bet}')
 
     @staticmethod
-    async def play_coinflip(client):
+    async def play_coinflip(client, bet=None):
         if not client.can_run() or not client.current_channel:
             return
 
-        max_bet = int(client.config['gamble']['coinflip']['max'])
-        if client.bet_coinflip > max_bet:
-            client.bet_coinflip = int(client.config['gamble']['coinflip']['bet'])
+        if bet is None:
+            max_bet = int(client.config['gamble']['coinflip']['max'])
+            if client.bet_coinflip > max_bet:
+                client.bet_coinflip = int(client.config['gamble']['coinflip']['bet'])
+            bet = client.bet_coinflip
 
-        await client.current_channel.send(f'{client.prefix}cf {client.bet_coinflip}')
-        client.logger.debug(f'Sent {client.prefix}cf {client.bet_coinflip}')
+        await client.current_channel.send(f'{client.prefix}cf {bet}')
+        client.logger.debug(f'Sent {client.prefix}cf {bet}')
 
     @staticmethod
     def _blackjack_action(player, soft, dealer):
@@ -186,15 +203,18 @@ class Gamble:
                 if Gamble._mark_seen(client, ('bj', message.id)):
                     client.logger.info(f'Blackjack won {client.bet_blackjack}')
                     client.bet_blackjack = int(client.config['gamble']['blackjack']['bet'])
+                    Quest.record_progress(client, 'gamble', 1)
                 break
             if 'you lost' in lower_footer:
                 if Gamble._mark_seen(client, ('bj', message.id)):
                     client.logger.info(f'Blackjack lost {client.bet_blackjack}')
                     client.bet_blackjack *= int(client.config['gamble']['blackjack']['rate'])
+                    Quest.record_progress(client, 'gamble', 1)
                 break
             if 'you tied' in lower_footer or 'both bust' in lower_footer:
                 if Gamble._mark_seen(client, ('bj', message.id)):
                     client.logger.info('Blackjack draw')
+                    Quest.record_progress(client, 'gamble', 1)
                 break
             if 'in progress' not in lower_footer and 'resuming previous' not in lower_footer:
                 break
@@ -346,12 +366,14 @@ class Gamble:
             if Gamble._mark_seen(client, ('hl', message.id)):
                 client.logger.info(f'HighLow won {client.bet_highlow * multiple:g} (x{multiple})')
                 client.bet_highlow = int(client.config['gamble']['highlow']['bet'])
+                Quest.record_progress(client, 'gamble', 1)
             return True
 
         if 'guessed incorrectly!' in text:
             if Gamble._mark_seen(client, ('hl', message.id)):
                 client.logger.info(f'HighLow lost {client.bet_highlow}')
                 client.bet_highlow *= int(client.config['gamble']['highlow']['rate'])
+                Quest.record_progress(client, 'gamble', 1)
             return True
 
         if multiple >= 2.0:
@@ -402,17 +424,19 @@ class Gamble:
             await Gamble.lottery(client)
             await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-        if gamble['slot']['mode'] or client.quest_flags.get('gamble'):
-            await Gamble.play_slot(client)
+        user_gamble = any(gamble[name]['mode'] for name in ('slot', 'coinflip', 'blackjack', 'highlow'))
+
+        if gamble['slot']['mode'] or (client.quest_flags.get('gamble') and not user_gamble):
+            await Gamble.play_slot(client, bet=None if gamble['slot']['mode'] else 1)
             await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-        if gamble['coinflip']['mode'] or client.quest_flags.get('gamble'):
-            await Gamble.play_coinflip(client)
+        if gamble['coinflip']['mode'] or (client.quest_flags.get('gamble') and not user_gamble):
+            await Gamble.play_coinflip(client, bet=None if gamble['coinflip']['mode'] else 1)
             await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-        if gamble['blackjack']['mode'] or client.quest_flags.get('gamble'):
+        if gamble['blackjack']['mode']:
             await Gamble.play_blackjack(client)
             await asyncio.sleep(random.uniform(delay_min, delay_max))
 
-        if gamble['highlow']['mode'] or client.quest_flags.get('gamble'):
+        if gamble['highlow']['mode']:
             await Gamble.play_highlow(client)

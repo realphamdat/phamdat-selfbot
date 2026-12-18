@@ -107,6 +107,7 @@ def stop_macro():
     for client in clients:
         client.macro_enabled = False
         client.reset_quest_state()
+        client.quest_fetched = False
     if clients:
         logger.debug('Macro paused')
 

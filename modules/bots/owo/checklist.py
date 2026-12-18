@@ -2,8 +2,6 @@ import asyncio
 import random
 import time
 
-import discord
-
 from modules.bots.owo.daily import Daily
 from modules.utils.component import Component
 
@@ -27,49 +25,40 @@ class Checklist:
         return spam, cookie
 
     @staticmethod
+    def _find_button(message, custom_ids):
+        return next(
+            (button for button in Component.buttons(message) if button.custom_id in custom_ids and not button.disabled),
+            None,
+        )
+
+    @staticmethod
     async def _claim(client, message):
-        for button in Component.buttons(message):
-            if button.custom_id in ('checklist:claim', 'weeklyChecklist:claim') and not button.disabled:
-                try:
-                    await button.click()
-                    client.logger.info('Claimed checklist reward')
-                except discord.HTTPException:
-                    client.logger.warning('Failed to claim checklist reward')
+        claim_ids = ('checklist:claim', 'weeklyChecklist:claim')
+        if Checklist._find_button(message, claim_ids) is None:
+            return
+        _, verified = await Component.click_until(
+            client,
+            message,
+            lambda item: Checklist._find_button(item, claim_ids),
+            lambda updated: Checklist._find_button(updated, claim_ids) is None,
+        )
+        if verified:
+            client.logger.info('Claimed checklist reward')
+        else:
+            client.logger.warning('Failed to claim checklist reward')
 
     @staticmethod
     async def _switch_to_weekly(client, message):
-        button = next((item for item in Component.buttons(message) if item.custom_id == 'quest_tabs_weekly' and not item.disabled), None)
-        if button is None:
+        if Checklist._find_button(message, ('quest_tabs_weekly',)) is None:
             return None
-
-        waiter = asyncio.create_task(client.wait_for(
-            'raw_message_edit',
-            check=lambda raw: (
-                raw.message_id == message.id
-                and getattr(raw, 'message', None) is not None
-                and Checklist._has_header(raw.message, client.user.mention, 'Weekly Checklist')
-            ),
-            timeout=8,
-        ))
-        try:
-            await button.click()
-        except discord.HTTPException:
-            waiter.cancel()
-            await asyncio.gather(waiter, return_exceptions=True)
-            client.logger.warning('Failed to switch to weekly tab')
-            return None
-
-        try:
-            raw = await waiter
-            return raw.message
-        except asyncio.TimeoutError:
-            try:
-                fetched = await client.current_channel.fetch_message(message.id)
-                if Checklist._has_header(fetched, client.user.mention, 'Weekly Checklist'):
-                    return fetched
-            except discord.HTTPException:
-                pass
-            return None
+        updated, verified = await Component.click_until(
+            client,
+            message,
+            lambda item: Checklist._find_button(item, ('quest_tabs_weekly',)),
+            lambda item: Checklist._has_header(item, client.user.mention, 'Weekly Checklist'),
+            attempts=2,
+        )
+        return updated if verified else None
 
     @staticmethod
     async def check(client):
@@ -97,7 +86,7 @@ class Checklist:
         await asyncio.sleep(1.5)
 
         week = (False, False)
-        if any(item.custom_id == 'quest_tabs_weekly' and not item.disabled for item in Component.buttons(message)):
+        if Checklist._find_button(message, ('quest_tabs_weekly',)) is not None:
             weekly_message = await Checklist._switch_to_weekly(client, message)
             if weekly_message is None:
                 client.logger.warning('Weekly checklist response timeout')

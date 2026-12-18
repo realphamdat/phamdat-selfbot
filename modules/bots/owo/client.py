@@ -57,7 +57,9 @@ class OWOClient(discord.Client):
 
         self.doing_quest = False
         self.quest_fetched = False
+        self.quest_sync_at = 0
         self.current_quest = []
+        self.quest_targets = {}
         self.quest_flags = {
             'owo': False, 'hunt': False, 'battle': False,
             'gamble': False, 'action_someone': False,
@@ -75,6 +77,8 @@ class OWOClient(discord.Client):
         self.giveaway_joined = set()
         self.boss_joined = set()
         self._gamble_seen = collections.deque(maxlen=200)
+        self._quest_seen = collections.deque(maxlen=150)
+        self._quest_verify_task = None
         self._gem_lock = asyncio.Lock()
         self._quest_lock = asyncio.Lock()
         self._captcha_lock = asyncio.Lock()
@@ -167,6 +171,9 @@ class OWOClient(discord.Client):
         if self.config['giveaway']:
             await Giveaway.join(self, after)
 
+        if self.config['quest']:
+            Quest.quest_progress(self, after)
+
         gamble = self.config['gamble']
         if gamble['slot']['mode'] or self.quest_flags.get('gamble'):
             Gamble.check_slot(self, after)
@@ -200,6 +207,7 @@ class OWOClient(discord.Client):
         self._connection.subscriptions._cancel()
 
     async def stop_runtime(self):
+        self.reset_quest_state()
         if self._hcaptcha_task and not self._hcaptcha_task.done():
             self._hcaptcha_task.cancel()
             await asyncio.gather(self._hcaptcha_task, return_exceptions=True)
@@ -210,9 +218,14 @@ class OWOClient(discord.Client):
             await self.close()
 
     def reset_quest_state(self):
+        if self._quest_verify_task and not self._quest_verify_task.done() and self._quest_verify_task is not asyncio.current_task():
+            self._quest_verify_task.cancel()
+        self._quest_verify_task = None
         self.doing_quest = False
-        self.quest_fetched = False
+        self.quest_sync_at = 0
+        self.cooldown_quest = 0
         self.current_quest = []
+        self.quest_targets.clear()
         if self.interaction:
             for kind in ('pray', 'curse', 'battle', 'action', 'cookie'):
                 self.interaction.unregister(self, kind)
