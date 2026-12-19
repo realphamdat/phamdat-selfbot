@@ -147,8 +147,10 @@ class ChatAccount(discord.Client):
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            except asyncio.CancelledError:
+                self.logger.debug('Connection ready task cancelled')
+            except Exception as error:
+                self.logger.debug(f'Connection ready task failed: {error}')
         await super().close()
         self._connection.subscriptions._cancel()
 
@@ -279,8 +281,8 @@ class ChatAccount(discord.Client):
                 async with channel.typing():
                     if await sleep_or_stop(async_stop, random.uniform(*TYPING_DURATION)):
                         return 'stopped', None
-            except Exception:
-                pass
+            except Exception as error:
+                self.logger.debug(f'Typing unavailable in channel {channel_id}: {error}')
 
         if reply_message_id is not None:
             mention_author = random.random() < 0.35
@@ -358,30 +360,6 @@ class ChatAccount(discord.Client):
         if status == 'ok':
             self.logger.debug(f'Removed reaction {emoji} in {channel_id}')
         return status
-
-
-async def _pick_next_speaker(deck, members, last_speaker, channel_id, async_stop):
-    now = time.time()
-    if (
-        len(members) > 1
-        and last_speaker in members
-        and last_speaker.ready_at(channel_id) <= now
-        and random.random() < 0.12
-    ):
-        return last_speaker
-
-    preferred = [account for account in deck if len(members) == 1 or account is not last_speaker] or list(deck)
-    ready_now = next((account for account in preferred if account.ready_at(channel_id) <= now), None)
-    if ready_now is not None:
-        deck.remove(ready_now)
-        return ready_now
-
-    soonest = min(preferred, key=lambda account: account.ready_at(channel_id))
-    wait = soonest.ready_at(channel_id) - now
-    if wait > 0 and await sleep_or_stop(async_stop, wait):
-        return None
-    deck.remove(soonest)
-    return soonest
 
 
 def _pick_reply_entry(history, speaker, solo):
@@ -488,38 +466,30 @@ async def _try_delete_turn(channel_id, members, history, async_stop):
     return await entry['account'].delete_chat(channel_id, entry['message_id'], async_stop)
 
 
-async def _run_turn(channel_id, state, members, message_deck, async_stop):
+async def _run_turn(channel_id, state, members, message_deck, async_stop, speaker):
     history = state['history']
     roll = random.random()
     side_status = None
     if roll < 0.14:
-        side_status = await _try_reaction_turn(channel_id, members, history, async_stop)
+        async with state['history_lock']:
+            side_status = await _try_reaction_turn(channel_id, members, history, async_stop)
     elif roll < 0.22:
-        side_status = await _try_edit_turn(channel_id, members, history, message_deck, async_stop)
+        async with state['history_lock']:
+            side_status = await _try_edit_turn(channel_id, members, history, message_deck, async_stop)
     elif roll < 0.28:
-        side_status = await _try_delete_turn(channel_id, members, history, async_stop)
+        async with state['history_lock']:
+            side_status = await _try_delete_turn(channel_id, members, history, async_stop)
 
     if side_status is not None:
         if side_status in ('stopped', 'channel_not_found'):
             return side_status
         return 'stopped' if await sleep_or_stop(async_stop, random.uniform(*SIDE_ACTION_DELAY)) else None
 
-    deck = [account for account in state['deck'] if account in members]
-    if not deck:
-        deck = list(members)
-        random.shuffle(deck)
-        if len(deck) > 1 and deck[0] is state['last_speaker']:
-            swap_index = random.randrange(1, len(deck))
-            deck[0], deck[swap_index] = deck[swap_index], deck[0]
-    state['deck'] = deck
-
-    speaker = await _pick_next_speaker(deck, members, state['last_speaker'], channel_id, async_stop)
-    if speaker is None or async_stop.is_set():
-        return 'stopped'
     if speaker.disabled:
         return None
 
-    reply_entry = _pick_reply_entry(history, speaker, solo=(len(members) == 1))
+    async with state['history_lock']:
+        reply_entry = _pick_reply_entry(history, speaker, solo=(len(members) == 1))
     reply_message_id = reply_entry['message_id'] if reply_entry is not None else None
     content = message_deck.next_message()
     outcome, sent_message = await speaker.send_chat(
@@ -533,17 +503,117 @@ async def _run_turn(channel_id, state, members, message_deck, async_stop):
     if outcome != 'sent':
         return 'stopped' if await sleep_or_stop(async_stop, random.uniform(2.0, 4.0)) else None
 
-    state['last_speaker'] = speaker
-    if sent_message is not None:
-        history.append({
-            'message_id': sent_message.id,
-            'account': speaker,
-            'content': content,
-            'edited': False,
-            'reactions': set(),
-        })
+    async with state['history_lock']:
+        if sent_message is not None:
+            history.append({
+                'message_id': sent_message.id,
+                'account': speaker,
+                'content': content,
+                'edited': False,
+                'reactions': set(),
+            })
     delay_bounds = MULTI_TURN_DELAY if len(members) > 1 else SOLO_TURN_DELAY
     return 'stopped' if await sleep_or_stop(async_stop, random.uniform(*delay_bounds)) else None
+
+
+def _pick_channel_for_account(account, channel_deck, ready_channels, now):
+    if not channel_deck:
+        channel_deck.extend(ready_channels)
+        random.shuffle(channel_deck)
+
+    accessible = [
+        channel_id for channel_id in channel_deck
+        if channel_id not in account._inaccessible_channels
+    ]
+    if not accessible:
+        return None
+
+    immediate = [
+        channel_id for channel_id in accessible
+        if account.ready_at(channel_id) <= now
+    ]
+    channel_id = immediate[0] if immediate else min(
+        accessible,
+        key=lambda candidate: account.ready_at(candidate),
+    )
+    channel_deck.remove(channel_id)
+    return channel_id
+
+
+def _refresh_members(states, accounts):
+    members_by_channel = {}
+    for channel_id in list(states):
+        members = [
+            account for account in accounts
+            if not account.disabled and channel_id not in account._inaccessible_channels
+        ]
+        if members:
+            members_by_channel[channel_id] = members
+        else:
+            logger.warning(f'No active accounts remaining for channel {channel_id}')
+            del states[channel_id]
+    return members_by_channel
+
+
+async def _wait_for_ready(members_by_channel, async_stop):
+    now = time.time()
+    ready = [
+        channel_id for channel_id, members in members_by_channel.items()
+        if any(account.ready_at(channel_id) <= now for account in members)
+    ]
+    if ready:
+        return ready
+
+    soonest = min(
+        account.ready_at(channel_id)
+        for channel_id, members in members_by_channel.items()
+        for account in members
+    )
+    if await sleep_or_stop(async_stop, soonest - now):
+        return None
+    return []
+
+
+def _assign_wave(accounts, ready_channels, channel_deck, now):
+    channel_deck[:] = [channel_id for channel_id in channel_deck if channel_id in ready_channels]
+    assignments = []
+    for account in accounts:
+        if account.disabled:
+            continue
+        channel_id = _pick_channel_for_account(account, channel_deck, ready_channels, now)
+        if channel_id is not None:
+            assignments.append((channel_id, account))
+    return assignments
+
+
+async def _run_wave(assignments, states, members_by_channel, message_deck, async_stop):
+    tasks = [
+        asyncio.create_task(
+            _run_turn(
+                channel_id,
+                states[channel_id],
+                members_by_channel[channel_id],
+                message_deck,
+                async_stop,
+                account,
+            ),
+            name=f'chat_turn_{account.index}_{channel_id}',
+        )
+        for channel_id, account in assignments
+    ]
+    statuses = await asyncio.gather(*tasks)
+    if 'stopped' in statuses:
+        return 'stopped'
+
+    missing_channels = {
+        channel_id
+        for (channel_id, _), status in zip(assignments, statuses)
+        if status == 'channel_not_found'
+    }
+    for channel_id in missing_channels:
+        logger.error(f'Channel {channel_id} not found, skipping channel')
+        del states[channel_id]
+    return None
 
 
 async def run_chat(channel_ids, accounts, message_deck, async_stop):
@@ -551,65 +621,38 @@ async def run_chat(channel_ids, accounts, message_deck, async_stop):
         return
 
     states = {
-        channel_id: {'history': collections.deque(maxlen=HISTORY_LIMIT), 'deck': [], 'last_speaker': None}
+        channel_id: {
+            'history': collections.deque(maxlen=HISTORY_LIMIT),
+            'history_lock': asyncio.Lock(),
+        }
         for channel_id in channel_ids
     }
     channel_deck = []
-    last_channel_id = None
 
     while states and not async_stop.is_set():
-        members_by_channel = {}
-        for channel_id in list(states):
-            members = [
-                account for account in accounts
-                if not account.disabled and channel_id not in account._inaccessible_channels
-            ]
-            if members:
-                members_by_channel[channel_id] = members
-                continue
-            logger.warning(f'No active accounts remaining for channel {channel_id}')
-            del states[channel_id]
+        members_by_channel = _refresh_members(states, accounts)
         if not states:
             return
 
-        now = time.time()
-        ready = [
-            channel_id for channel_id, members in members_by_channel.items()
-            if any(account.ready_at(channel_id) <= now for account in members)
-        ]
-        if not ready:
-            soonest = min(
-                account.ready_at(channel_id)
-                for channel_id, members in members_by_channel.items()
-                for account in members
-            )
-            if await sleep_or_stop(async_stop, soonest - now):
-                return
+        ready_channels = await _wait_for_ready(members_by_channel, async_stop)
+        if ready_channels is None:
+            return
+        if not ready_channels:
             continue
 
-        channel_deck = [channel_id for channel_id in channel_deck if channel_id in ready]
-        if not channel_deck:
-            channel_deck = list(ready)
-            random.shuffle(channel_deck)
-            if len(channel_deck) > 1 and channel_deck[0] == last_channel_id:
-                swap_index = random.randrange(1, len(channel_deck))
-                channel_deck[0], channel_deck[swap_index] = channel_deck[swap_index], channel_deck[0]
-        channel_id = channel_deck.pop(0)
-        last_channel_id = channel_id
+        assignments = _assign_wave(accounts, ready_channels, channel_deck, time.time())
+        if not assignments:
+            continue
 
-        status = await _run_turn(channel_id, states[channel_id], members_by_channel[channel_id], message_deck, async_stop)
-        if status == 'stopped':
+        if await _run_wave(assignments, states, members_by_channel, message_deck, async_stop) == 'stopped':
             return
-        if status == 'channel_not_found':
-            logger.error(f'Channel {channel_id} not found, skipping channel')
-            del states[channel_id]
 
 
 async def _connect_account(account, token, index):
     try:
         await account.start(token)
     except asyncio.CancelledError:
-        pass
+        return
     except discord.LoginFailure:
         logger.error(f'Account #{index} login failed: invalid token')
     except discord.ConnectionClosed as error:
@@ -633,8 +676,7 @@ async def _close_account(account):
 
 
 async def _bridge_stop(stop_event, async_stop):
-    while not stop_event.is_set():
-        await asyncio.sleep(0.2)
+    await asyncio.to_thread(stop_event.wait)
     async_stop.set()
 
 
@@ -701,6 +743,7 @@ async def _main_async(stop_event):
         await _await_or_stop([chat_task], async_stop)
     finally:
         async_stop.set()
+        stop_event.set()
         if not bridge_task.done():
             bridge_task.cancel()
         await asyncio.gather(bridge_task, return_exceptions=True)
