@@ -4,6 +4,7 @@ import platform
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -65,6 +66,18 @@ BROWSERS = [
 ]
 
 SYSTEM_BROWSERS = ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')
+CHROME_LIBRARY_PACKAGES = (
+    ('libnspr4',),
+    ('libnss3',),
+    ('libatk1.0-0', 'libatk1.0-0t64'),
+    ('libatk-bridge2.0-0', 'libatk-bridge2.0-0t64'),
+    ('libcups2', 'libcups2t64'),
+    ('libavahi-common3',),
+    ('libavahi-client3',),
+    ('libxcomposite1',),
+    ('libxdamage1',),
+    ('libatspi2.0-0', 'libatspi2.0-0t64'),
+)
 
 
 def stop():
@@ -92,6 +105,147 @@ def _chrome_platform():
     if sys.platform == 'darwin':
         return 'mac-arm64' if machine in ('arm64', 'aarch64') else 'mac-x64'
     return 'linux-arm64' if machine in ('arm64', 'aarch64') else 'linux64'
+
+
+def _project_root():
+    candidates = (
+        os.getcwd(),
+        os.path.dirname(os.path.abspath(sys.argv[0])) if sys.argv else '',
+    )
+    for root in dict.fromkeys(os.path.abspath(item) for item in candidates if item):
+        if os.path.isfile(os.path.join(root, 'main.py')) and os.path.isfile(
+            os.path.join(root, 'requirements.txt')
+        ):
+            return root
+    return os.path.abspath(os.getcwd())
+
+
+def _temporary_directory(prefix):
+    project_temp = os.path.join(_project_root(), '.tmp')
+    os.makedirs(project_temp, exist_ok=True)
+    return tempfile.mkdtemp(prefix=prefix, dir=project_temp)
+
+
+def _library_environment():
+    library_root = os.path.join(_project_root(), '.chrome-libs')
+    library_dirs = [
+        root
+        for root, _, files in os.walk(library_root)
+        if any(filename.endswith('.so') or '.so.' in filename for filename in files)
+    ]
+    environment = os.environ.copy()
+    existing = environment.get('LD_LIBRARY_PATH')
+    if library_dirs:
+        environment['LD_LIBRARY_PATH'] = os.pathsep.join(
+            library_dirs + ([existing] if existing else [])
+        )
+    return environment
+
+
+def _missing_libraries(path):
+    completed = subprocess.run(
+        ('ldd', path),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+        env=_library_environment(),
+        timeout=20,
+    )
+    if completed.returncode != 0:
+        raise OSError(completed.stderr.strip() or f'ldd exited with {completed.returncode}')
+    return [
+        line.strip()
+        for line in completed.stdout.splitlines()
+        if 'not found' in line
+    ]
+
+
+def _available_library_packages():
+    packages = [
+        package
+        for alternatives in CHROME_LIBRARY_PACKAGES
+        for package in alternatives
+    ]
+    completed = subprocess.run(
+        ('apt-cache', 'policy', *packages),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    if completed.returncode != 0:
+        raise OSError(completed.stderr.strip() or 'apt-cache policy failed')
+
+    available = set()
+    current = None
+    for line in completed.stdout.splitlines():
+        if line and not line[0].isspace() and line.endswith(':'):
+            current = line[:-1]
+        elif current and 'Candidate:' in line and '(none)' not in line:
+            available.add(current)
+    return available
+
+
+def _install_chrome_libraries():
+    available = _available_library_packages()
+    packages = []
+    for alternatives in CHROME_LIBRARY_PACKAGES:
+        package = next((item for item in alternatives if item in available), None)
+        if package is None:
+            raise OSError(f'No package found for {alternatives}')
+        packages.append(package)
+
+    library_root = os.path.join(_project_root(), '.chrome-libs')
+    temp_dir = _temporary_directory('chrome_libraries_')
+    try:
+        for package in packages:
+            completed = subprocess.run(
+                ('apt-get', 'download', package),
+                cwd=temp_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            if completed.returncode != 0:
+                raise OSError(completed.stderr.strip() or f'Failed to download {package}')
+
+        for filename in os.listdir(temp_dir):
+            if not filename.endswith('.deb'):
+                continue
+            completed = subprocess.run(
+                ('dpkg-deb', '-x', os.path.join(temp_dir, filename), library_root),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            if completed.returncode != 0:
+                raise OSError(completed.stderr.strip() or f'Failed to extract {filename}')
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _ensure_chrome_libraries(path):
+    if _is_termux() or not sys.platform.startswith('linux'):
+        return
+    environment = _library_environment()
+    if 'LD_LIBRARY_PATH' in environment:
+        os.environ['LD_LIBRARY_PATH'] = environment['LD_LIBRARY_PATH']
+    missing = _missing_libraries(path)
+    if not missing:
+        return
+
+    _install_chrome_libraries()
+    environment = _library_environment()
+    os.environ['LD_LIBRARY_PATH'] = environment['LD_LIBRARY_PATH']
+    missing = _missing_libraries(path)
+    if missing:
+        raise OSError('Missing Chrome libraries:\n' + '\n'.join(missing))
 
 
 def _ensure_executable(folder, binary_path):
@@ -151,14 +305,13 @@ def _system_browser_paths():
 
 
 def find_browser():
-    roots = (os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))
-    for root in dict.fromkeys(roots):
-        for folder, binary in BROWSERS:
-            folder_path = os.path.join(root, folder)
-            path = os.path.join(folder_path, binary)
-            if os.path.isfile(path):
-                _ensure_executable(folder_path, path)
-                return path
+    root = _project_root()
+    for folder, binary in BROWSERS:
+        folder_path = os.path.join(root, folder)
+        path = os.path.join(folder_path, binary)
+        if os.path.isfile(path):
+            _ensure_executable(folder_path, path)
+            return path
 
     for name in SYSTEM_BROWSERS:
         found = shutil.which(name)
@@ -190,8 +343,9 @@ def install_browser():
         return None
 
     target_platform = _chrome_platform()
-    temp_dir = tempfile.mkdtemp(prefix='topgg_install_')
+    temp_dir = None
     try:
+        temp_dir = _temporary_directory('topgg_install_')
         request = urllib.request.Request(CHROME_MANIFEST_URL, headers={'User-Agent': 'Mozilla/5.0'})
         with urllib.request.urlopen(request, timeout=30) as response:
             manifest = json.loads(response.read().decode('utf-8'))
@@ -205,7 +359,7 @@ def install_browser():
         logger.info(f'Downloading Chrome for Testing ({target_platform})')
         archive_path = os.path.join(temp_dir, 'chrome.zip')
         http.download_file(entry['url'], archive_path, timeout=600)
-        _extract_zip(archive_path, os.getcwd())
+        _extract_zip(archive_path, _project_root())
         path = find_browser()
         if path:
             logger.info(f'Installed Chrome for Testing ({target_platform})')
@@ -218,7 +372,8 @@ def install_browser():
         _warn_unavailable(f'Vote unavailable (failed to download Chrome: {error})')
         return None
     finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def _user_agent():
@@ -317,12 +472,18 @@ def _vote(bot_id, token):
     path = find_browser() or install_browser()
     if not path or _stop.is_set():
         return ('unavailable' if not path else None), 0
+    try:
+        _ensure_chrome_libraries(path)
+    except Exception as error:
+        _browser_failed = True
+        _warn_unavailable(f'Vote unavailable (Chrome libraries failed: {error})')
+        return 'unavailable', 0
     logger.debug(f'Starting vote for bot {bot_id}')
 
     vote_url = f'https://top.gg/bot/{bot_id}/vote'
     login_url = f'https://top.gg/auth/login?redir=%2Fbot%2F{bot_id}%2Fvote'
 
-    profile_dir = tempfile.mkdtemp(prefix='topgg_profile_')
+    profile_dir = _temporary_directory('topgg_profile_')
     page = None
     try:
         try:
