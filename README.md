@@ -63,7 +63,7 @@ Third-party services supported for automatic captcha solving (`captcha_solver` i
 
 **Requirements**
 
-- **Python 3.9–3.13**: [python.org](https://www.python.org/downloads/). Check **Add Python to PATH** on Windows (`paddlepaddle` does not have 3.14 wheels yet).
+- **Python 3.10–3.13**: [python.org](https://www.python.org/downloads/). Check **Add Python to PATH** on Windows (`paddlepaddle` wheels currently top out at 3.13; non-OCR setups also work on 3.14).
 - **Git**: [git-scm.com](https://git-scm.com/downloads), needed by `pip` to install `discord.py-self` from GitHub.
 - **Chrome & Captcha Models**: Downloaded automatically on first use when their feature is enabled. To set them up manually instead:
   - Extract [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing) next to `main.py` (`chrome-win64/`, `chrome-linux64/`, etc. - layout in [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)), or use an installed system Google Chrome / Chromium.
@@ -105,7 +105,7 @@ To reach the dashboard from outside your network, set `"cloudflared": true` in `
 
 **VPS and Termux in one step**
 
-Download [install.py](install.py) alone, put it in an empty folder and run it. It clones the repository, installs the packages that fit your device, then downloads Chrome, cloudflared and the captcha models.
+Download [install.py](install.py) alone, put it in an empty folder and run it. It clones the repository, installs system libraries for headless Linux or native Termux packages via `pkg`, and installs the Python dependencies that match your platform. Captcha models and Chrome download later only when you enable those features.
 
 ```bash
 python install.py
@@ -113,10 +113,10 @@ python install.py
 
 Termux notes:
 
-- `install.py` installs the native Termux builds (`python-numpy`, `python-pillow`, `python-onnxruntime`, `python-torch`, `cloudflared`, `chromium`) through `pkg`, because PyPI has no Android wheels for them.
-- `curl_cffi` compiles on your phone, which takes a few minutes.
+- `install.py` installs native Termux packages (`python-numpy`, `python-pillow`, `python-brotli`, `python-lxml`, `python-psutil`, `python-onnxruntime`, `python-torch`, `python-torchvision`, `cloudflared`, `chromium`) via `pkg`.
+- `curl_cffi` compiles cleanly when no Android wheel matches your phone arch (handled by the build tools installed via `pkg`).
 - PaddleOCR has no Android build. Set `filter.bot: true` in `data/bots/karuta.json` to run Karuta without OCR.
-- Top.gg voting needs Termux Chromium (`pkg install x11-repo tur-repo`, then `pkg install chromium`). If it fails to launch, voting stays off and everything else keeps running.
+- Top.gg voting needs Termux Chromium (`pkg install x11-repo && pkg install chromium`). If Chromium fails to launch, only voting stops and the other tasks keep running.
 
 ---
 

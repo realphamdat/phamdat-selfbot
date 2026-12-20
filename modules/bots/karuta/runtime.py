@@ -70,6 +70,7 @@ async def start_accounts():
     coordinator = Coordinator(clients, config)
 
     if not tokens:
+        ocr.release_reader()
         logger.debug('No accounts configured')
         return
 

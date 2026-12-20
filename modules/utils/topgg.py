@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests as curl
 
-from modules.utils import http, tunnel
+from modules.utils import http
 from modules.utils.logger import format_duration, get_logger
 
 logger = get_logger('topgg')
@@ -171,13 +171,17 @@ def find_browser():
     return None
 
 
+def _is_termux():
+    return sys.platform == 'android' or 'TERMUX_VERSION' in os.environ or 'com.termux' in os.environ.get('PREFIX', '')
+
+
 def install_browser():
     global _browser_failed
     if _browser_failed:
         return None
-    if tunnel.is_termux():
+    if _is_termux():
         _browser_failed = True
-        _warn_unavailable('Vote unavailable (install Termux Chromium: pkg install x11-repo tur-repo && pkg install chromium)')
+        _warn_unavailable('Vote unavailable (install Termux Chromium: pkg install x11-repo && pkg install chromium)')
         return None
 
     target_platform = _chrome_platform()
@@ -228,7 +232,7 @@ def _build_options(chromium_options_cls, path, profile_dir):
     options.set_argument('--window-size', '1280,800')
     options.set_argument('--disable-blink-features', 'AutomationControlled')
     options.set_user_agent(_user_agent())
-    if sys.platform.startswith(('linux', 'android')) or tunnel.is_termux():
+    if sys.platform.startswith(('linux', 'android')) or _is_termux():
         options.set_argument('--no-sandbox')
         options.set_argument('--disable-setuid-sandbox')
         options.set_argument('--disable-dev-shm-usage')
