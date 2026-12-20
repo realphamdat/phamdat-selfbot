@@ -47,7 +47,12 @@ def prepare_binary():
     if system_binary:
         runner_module.get_info = lambda: types.SimpleNamespace(executable=system_binary)
         return system_binary
-    if sys.platform == 'android' or 'TERMUX_VERSION' in os.environ or 'com.termux' in os.environ.get('PREFIX', ''):
+    if (
+        hasattr(sys, 'getandroidapilevel')
+        or sys.platform == 'android'
+        or 'TERMUX_VERSION' in os.environ
+        or 'com.termux' in os.environ.get('PREFIX', '')
+    ):
         raise RuntimeError('install Termux cloudflared: pkg install cloudflared')
 
     linux = util.download_url['linux']

@@ -69,29 +69,39 @@ Third-party services supported for automatic captcha solving (`captcha_solver` i
   - Extract [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing) next to `main.py` (`chrome-win64/`, `chrome-linux64/`, etc. - layout in [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)), or use an installed system Google Chrome / Chromium.
   - Put [owo_captcha.onnx](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx) and [pokemeow_captcha.pt](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt) in `assets/models/`.
 
-**1. Get the code**
+**1. Get the code (and OS foundation on VPS / Termux)**
+
+On a headless Linux VPS or Android Termux, download and run [install.py](install.py) first. It installs system packages that `requirements.txt` cannot provide (`git`, C build tools, headless Chrome libraries, OpenCV/OCR shared libs, and Termux native `pkg` packages including Chromium and `cloudflared`), then clones the repository:
+
+```bash
+curl -O https://raw.githubusercontent.com/realphamdat/phamdat-selfbot/main/install.py
+python install.py
+cd phamdat-selfbot
+```
+
+On Windows or macOS, clone directly (or extract the ZIP from the [repository page](https://github.com/realphamdat/phamdat-selfbot)):
 
 ```bash
 git clone https://github.com/realphamdat/phamdat-selfbot.git
 cd phamdat-selfbot
 ```
 
-Or download and extract the ZIP from the [repository page](https://github.com/realphamdat/phamdat-selfbot).
-
-**2. Install dependencies**
+**2. Install Python dependencies**
 
 ```bash
 pip install -r requirements.txt
 ```
 
-If you are deploying on a small VPS or container with tight disk/RAM limits, remove any of the heavy optional lines at the bottom of `requirements.txt` that you don't need before running `pip install`:
+On Ubuntu 24.04 / Debian 12+, create a virtual environment (`python3 -m venv .venv && source .venv/bin/activate`) before `pip install` if your system Python enforces PEP 668.
+
+On a small VPS or container with tight disk/RAM limits, remove any of the heavy optional lines at the bottom of `requirements.txt` that you don't need before running `pip install`:
 
 | Package in `requirements.txt` | Size | Feature | VPS / Linux note |
 |---|---|---|---|
 | `torch`, `torchvision` | ~3.5 GB Linux CUDA / ~200 MB CPU | PokeMeow local captcha (`captcha.solve: true`) | On CPU-only Linux, install CPU wheels first to save ~3 GB: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu` |
-| `paddlepaddle==3.2.2`, `paddleocr` | ~600 MB disk, ~1 GB RAM | Karuta local OCR (`grab: true` with `filter.bot: false`) | Remove if you don't run Karuta or if you use `filter.bot: true`. Minimal Linux images need `libgl1` and `libglib2.0-0` |
+| `paddlepaddle==3.2.2`, `paddleocr` | ~600 MB disk, ~1 GB RAM | Karuta local OCR (`grab: true` with `filter.bot: false`) | Remove if you don't run Karuta or if you use `filter.bot: true`. Automatically skipped on Python 3.14; on Termux, set `filter.bot: true` |
 | `onnxruntime` | ~60 MB | OwO local image captcha (`solve_image_captcha: true`) | Without it, OwO image captchas go to the web UI |
-| `DrissionPage` | ~400 MB with Chrome | Top.gg voting (`vote: true` or `topgg.txt`) | Bare Linux containers need Chrome shared libraries (`apt install chromium` pulls all of them) |
+| `DrissionPage` | ~400 MB with Chrome | Top.gg voting (`vote: true` or `topgg.txt`) | Chrome for Testing downloads on first vote; headless Linux needs the system libraries installed by `install.py` |
 
 **3. Run**
 
@@ -102,21 +112,6 @@ python main.py
 Open `http://localhost:2010` (or the LAN IP printed in the terminal) to edit `data/`, solve captchas, and start or stop the macro. Hosting panels that set `PORT` or `SERVER_PORT` use that port automatically. To start all configured bots immediately on launch without opening the web UI, set `"auto_start": true` in `data/settings.json`.
 
 To reach the dashboard from outside your network, set `"cloudflared": true` in `data/settings.json`. A `https://*.trycloudflare.com` link is printed in the terminal on every launch. Anyone with the link can control your accounts, so keep it private.
-
-**VPS and Termux in one step**
-
-Download [install.py](install.py) alone, put it in an empty folder and run it. It clones the repository, installs system libraries for headless Linux or native Termux packages via `pkg`, and installs the Python dependencies that match your platform. Captcha models and Chrome download later only when you enable those features.
-
-```bash
-python install.py
-```
-
-Termux notes:
-
-- `install.py` installs native Termux packages (`python-numpy`, `python-pillow`, `python-brotli`, `python-lxml`, `python-psutil`, `python-onnxruntime`, `python-torch`, `python-torchvision`, `cloudflared`, `chromium`) via `pkg`.
-- `curl_cffi` compiles cleanly when no Android wheel matches your phone arch (handled by the build tools installed via `pkg`).
-- PaddleOCR has no Android build. Set `filter.bot: true` in `data/bots/karuta.json` to run Karuta without OCR.
-- Top.gg voting needs Termux Chromium (`pkg install x11-repo && pkg install chromium`). If Chromium fails to launch, only voting stops and the other tasks keep running.
 
 ---
 

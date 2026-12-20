@@ -172,7 +172,12 @@ def find_browser():
 
 
 def _is_termux():
-    return sys.platform == 'android' or 'TERMUX_VERSION' in os.environ or 'com.termux' in os.environ.get('PREFIX', '')
+    return (
+        hasattr(sys, 'getandroidapilevel')
+        or sys.platform == 'android'
+        or 'TERMUX_VERSION' in os.environ
+        or 'com.termux' in os.environ.get('PREFIX', '')
+    )
 
 
 def install_browser():

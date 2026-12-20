@@ -15,6 +15,6 @@ numpy
 onnxruntime
 torch
 torchvision
-paddlepaddle==3.2.2
-paddleocr
+paddlepaddle==3.2.2; python_version < '3.14'
+paddleocr; python_version < '3.14'
 DrissionPage
