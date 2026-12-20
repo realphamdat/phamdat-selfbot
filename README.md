@@ -63,113 +63,96 @@ Third-party services supported for automatic captcha solving (`captcha_solver` i
 
 **Requirements**
 
-- **Python 3.9–3.13** – [python.org](https://www.python.org/downloads/).<br>
-  Required for PaddleOCR-based Karuta OCR. During installation, check **Add Python to PATH**.
+- **Python 3.9–3.13**: [python.org](https://www.python.org/downloads/). Check **Add Python to PATH** on Windows (`paddlepaddle` does not have 3.14 wheels yet).
+- **Git**: [git-scm.com](https://git-scm.com/downloads), needed by `pip` to install `discord.py-self` from GitHub.
+- **Chrome & Captcha Models**: Downloaded automatically on first use when their feature is enabled. To set them up manually instead:
+  - Extract [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing) next to `main.py` (`chrome-win64/`, `chrome-linux64/`, etc. - layout in [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)), or use an installed system Google Chrome / Chromium.
+  - Put [owo_captcha.onnx](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx) and [pokemeow_captcha.pt](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt) in `assets/models/`.
 
-- **Git** – [git-scm.com](https://git-scm.com/install/windows).<br>
-  Required because one dependency is installed directly from GitHub.
-
-- **Chrome for Testing** – [googlechromelabs.github.io/chrome-for-testing](https://googlechromelabs.github.io/chrome-for-testing).<br>
-  Download the build for your OS and extract its folder (e.g. `chrome-win64/`) into the project root next to `main.py` (required for top.gg voting). Reference image: [assets/tips/chrome_binary.png](assets/tips/chrome_binary.png)
-
-- **Captcha Models** – [owo_captcha.onnx](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx) · [pokemeow_captcha.pt](https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt).<br>
-  Download the models you need from [Releases](https://github.com/realphamdat/phamdat-selfbot/releases/tag/assets) and place them in `assets/models/`.
-
-**Get the code**
-
-- **Download ZIP** - on the [repo page](https://github.com/realphamdat/phamdat-selfbot), press *Code* then *Download ZIP*, and extract the folder.
-- **Or clone** - open a terminal anywhere:
+**1. Get the code**
 
 ```bash
 git clone https://github.com/realphamdat/phamdat-selfbot.git
+cd phamdat-selfbot
 ```
 
-**Install dependencies**
+Or download and extract the ZIP from the [repository page](https://github.com/realphamdat/phamdat-selfbot).
 
-Open a terminal inside the project folder and run:
+**2. Install dependencies**
 
 ```bash
 pip install -r requirements.txt
 ```
 
-**Add your data**
+If you are deploying on a small VPS or container with tight disk/RAM limits, remove any of the heavy optional lines at the bottom of `requirements.txt` that you don't need before running `pip install`:
 
-Put your settings and tokens into the `data/` folder first - this is covered in [SETUP](#setup). The tool reads these files when it starts, or you can edit them directly from the **Data** tab on the web UI.
+| Package in `requirements.txt` | Size | Feature | VPS / Linux note |
+|---|---|---|---|
+| `torch`, `torchvision` | ~3.5 GB Linux CUDA / ~200 MB CPU | PokeMeow local captcha (`captcha.solve: true`) | On CPU-only Linux, install CPU wheels first to save ~3 GB: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu` |
+| `paddlepaddle==3.2.2`, `paddleocr` | ~600 MB disk, ~1 GB RAM | Karuta local OCR (`grab: true` with `filter.bot: false`) | Remove if you don't run Karuta or if you use `filter.bot: true`. Minimal Linux images need `libgl1` and `libglib2.0-0` |
+| `onnxruntime` | ~60 MB | OwO local image captcha (`solve_image_captcha: true`) | Without it, OwO image captchas go to the web UI |
+| `DrissionPage` | ~400 MB with Chrome | Top.gg voting (`vote: true` or `topgg.txt`) | Bare Linux containers need Chrome shared libraries (`apt install chromium` pulls all of them) |
 
-**Run**
+**3. Run**
 
 ```bash
 python main.py
 ```
 
-The tool starts a local web page. Open `http://localhost:2010` in your browser to **start/stop the macro, solve captchas and edit your data**. From another device on the same network, open `http://<IP shown in terminal>:2010`.
+Open `http://localhost:2010` (or the LAN IP printed in the terminal) to edit `data/`, solve captchas, and start or stop the macro. Hosting panels that set `PORT` or `SERVER_PORT` use that port automatically. To start all configured bots immediately on launch without opening the web UI, set `"auto_start": true` in `data/settings.json`.
+
+To reach the dashboard from outside your network, set `"cloudflared": true` in `data/settings.json`. A `https://*.trycloudflare.com` link is printed in the terminal on every launch. Anyone with the link can control your accounts, so keep it private.
+
+**VPS and Termux in one step**
+
+Download [install.py](install.py) alone, put it in an empty folder and run it. It clones the repository, installs the packages that fit your device, then downloads Chrome, cloudflared and the captcha models.
+
+```bash
+python install.py
+```
+
+Termux notes:
+
+- `install.py` installs the native Termux builds (`python-numpy`, `python-pillow`, `python-onnxruntime`, `python-torch`, `cloudflared`, `chromium`) through `pkg`, because PyPI has no Android wheels for them.
+- `curl_cffi` compiles on your phone, which takes a few minutes.
+- PaddleOCR has no Android build. Set `filter.bot: true` in `data/bots/karuta.json` to run Karuta without OCR.
+- Top.gg voting needs Termux Chromium (`pkg install x11-repo tur-repo`, then `pkg install chromium`). If it fails to launch, voting stays off and everything else keeps running.
 
 ---
 
 ## SETUP
 
-Everything lives in the `data/` folder, split into `data/bots/` and `data/extensions/` alongside `data/settings.json` and `data/caches.json`. Edit the files, then press **Start** on the web UI - any changes saved on disk are loaded automatically. Fill a file to turn its module on, leave the sample placeholder or empty it to keep it off.
+All configs live in `data/`. Edit them on disk or from the **Data** tab on the web UI. Changes apply the next time you press **Start**.
 
 <details>
-<summary><b>MODULES & MULTI-ACCOUNT</b></summary>
+<summary><b>MODULES &amp; FILES</b></summary>
 
-| Module | Kind | Path | Purpose |
-|--------|------|------|---------|
-| OwO | Bot | `data/bots/owo.json` | Full OwO farm (daily, quests, hunt, battle, gamble...) |
-| PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow grinder (hunt, fish, shop, daily, catchbot, vote) |
-| Karuta | Bot | `data/bots/karuta.json` + `data/bots/karuta/*.txt` | Multi-account Karuta drop, analyzer-bot/OCR card selection, grab, seasonal event items, daily and vote |
-| Chat | Extension | `data/extensions/chat/*.txt` | Multi-account realistic chat simulation across channels (send, reply, react, edit, delete) using lines from `assets/messages.txt` |
+| Module | Type | Path | Purpose |
+|---|---|---|---|
+| OwO | Bot | `data/bots/owo.json` | OwO farming and multi-account friend quests |
+| PokeMeow | Bot | `data/bots/pokemeow.json` | PokeMeow hunting, fishing, shop and catchbot |
+| Karuta | Bot | `data/bots/karuta.json`, `data/bots/karuta/*.txt` | Multi-account Karuta drops, grabs, event items and daily |
+| Chat | Extension | `data/extensions/chat/*.txt` | Multi-account channel chat simulation |
 | Quest | Extension | `data/extensions/quest.txt` | Discord quest auto-completer |
-| Top.gg | Extension | `data/extensions/topgg.txt` | Standalone top.gg voter for any bot ID |
+| Top.gg | Extension | `data/extensions/topgg.txt` | Top.gg voter for any bot ID |
 
-Each module reads only its own file - list an account in each file where you want it to work.
-
-In `owo.json` and `pokemeow.json`, each top-level key is a Discord account token - one key per account. Replace the sample `"token"` key with your real token, add another key to add an account, or delete a key to remove one.
-
-```json
-{
-    "TOKEN_A": { "...": "..." },
-    "TOKEN_B": { "...": "..." }
-}
-```
-
-Karuta shares one config in `data/bots/karuta.json` across a pool of accounts listed in `data/bots/karuta/tokens.txt` (one token per line).
-
-Plain-text files take one entry per line, and `#` starts a comment.
-
-**Data types** (JSON files)
-
-| Type | Meaning | Example |
-|------|---------|---------|
-| String | text, inside quotes | `"owo"` |
-| Number | a number, no quotes | `12` |
-| Boolean | true or false, no quotes | `true` |
-| List | several values inside `[ ]` | `[1, 2, 3]` |
-| Object | a nested group inside `{ }` | `{"min": 5, "max": 10}` |
-
-**Rules to know**
-
-- A key you leave out keeps its **default** value. A minimal account is just `"YOUR_TOKEN": {"channel": {"ids": [123456789]}}`.
-- Channel lists (`ids`, `channel`) take one or more channel IDs inside `[ ]`.
-- `data/settings.json` is **global** and is not keyed by token. `data/caches.json` is managed by the tool - do not edit it.
+- **Per-account JSON (`owo.json`, `pokemeow.json`)**: Each top-level key is a Discord user token (`"TOKEN_A": { ... }`). Replace the sample `"token"` key with your real token, add more keys for extra accounts, or leave `"token"` untouched to keep the bot off.
+- **Shared pool (`karuta.json`)**: One config shared across all tokens listed in `data/bots/karuta/tokens.txt`.
+- **Text files (`*.txt`)**: One entry per line. Lines starting with `#` are ignored, and leaving a file empty keeps that module off.
+- **Defaults**: Omitted JSON keys keep their default values. A minimal OwO or PokeMeow account only needs `"YOUR_TOKEN": {"channel": {"ids": [123456789]}}`. Do not edit `data/caches.json`.
 
 </details>
 <details>
-<summary><b>OwO</b> - Bot - <code>data/bots/owo.json</code></summary>
-
-The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, boss, gems, gambling and captcha solving.
+<summary><b>OwO</b> · <code>data/bots/owo.json</code></summary>
 
 ```json
 {
     "YOUR_TOKEN": {
         "prefix": "owo",
-        "solve_image_captcha": true,
-        "solve_hcaptcha": true,
         "channel": {
             "ids": [123456789],
             "cooldown": { "min": 300, "max": 600 }
         },
-        "daily": true,
         "spam": { "hunt": true, "battle": true }
     }
 }
@@ -178,80 +161,48 @@ The full OwO farm: hunt, battle, daily, checklist, quests, huntbot, giveaway, bo
 **Top level**
 
 | Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `prefix` | String | `"owo"` | Prefix for every OwO command |
-| `check_status` | Boolean | `true` | Pause the account if OwO seems offline |
-| `solve_image_captcha` | Boolean | `true` | Local auto-solve on image captchas (`assets/models/owo_captcha.onnx`, still shown on web UI) |
-| `solve_hcaptcha` | Boolean | `true` | Auto-solve hCaptchas via `captcha_solver` in `data/settings.json` (falls back to web UI) |
-| `channel` | Object | *(below)* | Working channels and rotation timer |
-| `checklist` | Boolean | `true` | Complete OwO daily and weekly checklists |
-| `quest` | Boolean | `true` | Complete OwO quests |
+|---|---|---|---|
+| `prefix` | String | `"owo"` | Command prefix |
+| `check_status` | Boolean | `true` | Pause if OwO stops responding |
+| `solve_image_captcha` | Boolean | `true` | Solve image captchas locally via `owo_captcha.onnx` (falls back to web UI) |
+| `solve_hcaptcha` | Boolean | `true` | Solve hCaptchas via `captcha_solver` in `data/settings.json` (falls back to web UI) |
+| `checklist` | Boolean | `true` | Complete daily and weekly checklists (enables `quest`, `vote`, `daily`, `boss`) |
+| `quest` | Boolean | `true` | Complete OwO quests (with 2+ accounts, coordinates `battle`, `cookie`, `pray`, `curse`, `action` quests automatically) |
 | `vote` | Boolean | `true` | Vote OwO on top.gg |
-| `daily` | Boolean | `true` | Claim the daily reward |
+| `daily` | Boolean | `true` | Claim daily reward |
 | `boss` | Boolean | `true` | Join guild boss battles |
-| `huntbot` | Boolean | `true` | Claim huntbot rewards and submit solved passwords |
+| `huntbot` | Boolean | `true` | Claim huntbot and submit solved passwords |
 | `giveaway` | Boolean | `true` | Join giveaways |
-| `spam` | Object | *(below)* | The hunt / battle / owo loop |
-| `gem` | Object | *(below)* | Gem usage and double-time glitch |
-| `gamble` | Object | *(below)* | Gambling games |
 
-**channel** - rotates automatically when `ids` has more than one channel:
+**Nested blocks**
 
 | Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `ids` | List | `[]` | Channel IDs this account can work in |
-| `cooldown` | Object | `{"min": 300, "max": 600}` | Time before switching to another channel (seconds) |
+|---|---|---|---|
+| `channel.ids` | List | `[]` | Working channel IDs (rotates when more than one is listed) |
+| `channel.cooldown` | Object | `{"min": 300, "max": 600}` | Delay before switching channels (seconds) |
+| `spam.hunt` | Boolean | `true` | Send `h` |
+| `spam.battle` | Boolean | `true` | Send `b` |
+| `spam.owo/uwu` | Boolean | `true` | Send `owo` or `uwu` |
+| `spam.delay` | Object | `{"min": 0.5, "max": 1}` | Delay between commands in a cycle (seconds) |
+| `spam.cooldown` | Object | `{"min": 15, "max": 20}` | Delay between spam cycles (seconds) |
+| `gem.use` | Boolean | `false` | Auto-equip hunting gems when active gems expire |
+| `gem.couple` | Boolean | `true` | Equip a matching tier set together |
+| `gem.best` | Boolean | `false` | Pick highest tier available instead of lowest |
+| `gem.star` | Boolean | `false` | Include star gems |
+| `gem.glitch` | Boolean | `true` | Check `dt` and equip gems during double-time glitch |
+| `gamble.lottery` | Object | `{"mode": false, "amount": 1}` | Daily lottery entry |
+| `gamble.slot` | Object | `{"mode": false, "bet": 1, "rate": 2, "max": 250000}` | Slots |
+| `gamble.coinflip` | Object | `{"mode": false, "bet": 1, "rate": 2, "max": 250000}` | Coinflip |
+| `gamble.blackjack` | Object | `{"mode": false, "bet": 1, "rate": 2, "max": 250000}` | Blackjack |
+| `gamble.highlow` | Object | `{"mode": false, "bet": 10, "rate": 2, "max": 250000}` | HighLow (`bet` is clamped to at least `10`) |
+| `gamble.delay` | Object | `{"min": 10, "max": 15}` | Delay between games (seconds) |
+| `gamble.cooldown` | Object | `{"min": 30, "max": 60}` | Delay between gamble cycles (seconds) |
 
-**spam** - the XP loop:
-
-| Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `hunt` | Boolean | `true` | Send the hunt command |
-| `battle` | Boolean | `true` | Send the battle command |
-| `owo/uwu` | Boolean | `true` | Send a random `owo` or `uwu` |
-| `delay` | Object | `{"min": 0.5, "max": 1}` | Pause between commands (seconds) |
-| `cooldown` | Object | `{"min": 15, "max": 20}` | Pause between cycles (seconds) |
-
-**gem**:
-
-| Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `use` | Boolean | `false` | Auto-use gems when active gems run out |
-| `couple` | Boolean | `true` | Equip a matching set of gems together |
-| `best` | Boolean | `false` | Pick the highest-tier gem instead of the lowest |
-| `star` | Boolean | `false` | Also equip star gems |
-| `glitch` | Boolean | `true` | Check and farm during the double-time glitch |
-
-**gamble**:
-
-| Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `lottery` | Object | `{"mode": false, "amount": 1}` | Daily lottery submission |
-| `slot` | Object | *(below)* | Slot machine |
-| `coinflip` | Object | *(below)* | Coin flip |
-| `blackjack` | Object | *(below)* | Blackjack |
-| `highlow` | Object | *(below)* | High / low |
-| `delay` | Object | `{"min": 10, "max": 15}` | Pause between games (seconds) |
-| `cooldown` | Object | `{"min": 30, "max": 60}` | Pause between cycles (seconds) |
-
-Each game has a `mode` switch (default `false`) to turn it on. All games are off by default.
-
-| Game | `mode` | `bet` | `rate` | `max` |
-|------|--------|-------|--------|-------|
-| slot | false | 1 | 2 | 250000 |
-| coinflip | false | 1 | 2 | 250000 |
-| blackjack | false | 1 | 2 | 250000 |
-| highlow | false | 10 | 2 | 250000 |
-
-For every game: `bet` is the base bet (highlow is forced to a minimum of 10), `rate` multiplies the next bet after a loss and `max` caps the bet before resetting to base. `lottery` uses `amount` (default `1`) per daily reset.
-
-When **two or more** accounts are set up, friend quests (battle, cookie, pray, curse, action) are coordinated across your accounts automatically.
+In gambling games, `rate` multiplies the bet after a loss and `max` resets the bet back to `bet` once exceeded.
 
 </details>
 <details>
-<summary><b>PokeMeow</b> - Bot - <code>data/bots/pokemeow.json</code></summary>
-
-Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name override, restocks empty balls from the shop, claims `;daily`, runs `;cb` and solves numeric captchas locally via `pokemeow_captcha.pt` with live web UI fallback.
+<summary><b>PokeMeow</b> · <code>data/bots/pokemeow.json</code></summary>
 
 ```json
 {
@@ -267,87 +218,79 @@ Grinds `;p` encounters and `;f` fishing, throws balls by rarity or Pokemon name 
 }
 ```
 
-**Top level**
-
 | Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `prefix` | String | `";"` | Prefix for PokeMeow commands |
-| `channel` | Object | `{"ids": [], "cooldown": {"min": 300, "max": 600}}` | Working channels and rotation timer |
-| `captcha` | Object | `{"solve": true, "attempt": 4}` | Local auto-solver switch (`assets/models/pokemeow_captcha.pt`) and max attempts per captcha |
+|---|---|---|---|
+| `prefix` | String | `";"` | Command prefix |
+| `channel` | Object | `{"ids": [], "cooldown": {"min": 300, "max": 600}}` | Working channels and rotation timer (seconds) |
+| `captcha` | Object | `{"solve": true, "attempt": 4}` | Local solver (`pokemeow_captcha.pt`) and max attempts per captcha |
 | `vote` | Boolean | `true` | Vote PokeMeow on top.gg |
 | `daily` | Boolean | `true` | Claim `;daily` |
 | `catchbot` | Boolean | `true` | Claim and restart `;cb` |
 | `hunt` | Object | `{"enabled": true, "cooldown": {"min": 8, "max": 11}}` | `;p` encounter loop |
 | `fish` | Object | `{"enabled": true, "cooldown": {"min": 21, "max": 24}}` | `;f` fishing loop |
-| `pokemon` | Object | `{}` | Per-Pokemon ball overrides (e.g. `{"Crystal Onix": "masterball"}`) |
-| `rarity` | Object | *(below)* | Ball rules for `hunt` and `fish` |
-| `buy` | Object | *(below)* | Shop restock amounts when a ball reaches `0` |
+| `pokemon` | Object | `{}` | Ball overrides by Pokemon name (e.g. `{"Crystal Onix": "masterball"}`) |
+| `rarity` | Object | *(table below)* | Default balls per rarity for `hunt` and `fish` |
+| `buy` | Object | `{"pokeball": 50, "greatball": 25, "ultraball": 5, "masterball": 1, "diveball": 0}` | Restock quantity bought via `;shop buy` when a ball hits `0` (`0` disables buying that ball) |
 
-**Ball names** (always write full names, never short aliases):
-`pokeball`, `greatball`, `ultraball`, `premierball`, `diveball`, `masterball`.
+**Default `rarity` mapping** (valid ball names: `pokeball`, `greatball`, `ultraball`, `premierball`, `diveball`, `masterball`):
 
-**rarity**:
-- `rarity.hunt` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `shiny_event`, `shiny_full_odds`.
-- `rarity.fish` keys: `common`, `uncommon`, `rare`, `super_rare`, `legendary`, `shiny`, `shiny_event`, `shiny_full_odds`, `golden`.
-
-**buy** - restock count sent to `;shop buy <id> <amount>` when a ball hits `0` (`0` disables buying that ball):
-
-| Key | Default |
-|-----|---------|
-| `pokeball` | `50` |
-| `greatball` | `25` |
-| `ultraball` | `5` |
-| `masterball` | `1` |
-| `diveball` | `0` |
+| Rarity | `rarity.hunt` | `rarity.fish` |
+|---|---|---|
+| `common` | `pokeball` | `pokeball` |
+| `uncommon` | `pokeball` | `greatball` |
+| `rare` | `greatball` | `ultraball` |
+| `super_rare` | `ultraball` | `ultraball` |
+| `legendary` | `masterball` | `diveball` |
+| `shiny`, `shiny_event` | `masterball` | `masterball` |
+| `shiny_full_odds` | `premierball` | `premierball` |
+| `golden` | - | `masterball` |
 
 </details>
 <details>
-<summary><b>Karuta</b> - Bot - <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
+<summary><b>Karuta</b> · <code>data/bots/karuta.json</code> &amp; <code>data/bots/karuta/</code></summary>
 
-Coordinates accounts from `data/bots/karuta/tokens.txt` to sync cooldowns via `k!reminders`, claim `k!daily` (`🧠 Quiz`), vote on top.gg, trigger scheduled `k!d` drops, collect seasonal event drop items, evaluate drops via dedicated analyzer bot parsers (`filter.bot: true`) or local PaddleOCR + `k!lu` (`filter.bot: false`), and route random server drops to accounts with a free grab.
-
-**Files inside `data/bots/karuta/`**
+**Pool files (`data/bots/karuta/`)**
 
 | File | Format | Purpose |
-|------|--------|---------|
-| `tokens.txt` | 1 token per line | Accounts in the Karuta pool |
-| `cards.txt` | `character \| series` or `series` per line | Target cards (specific character in a series, or any card in a series) |
+|---|---|---|
+| `tokens.txt` | `TOKEN` per line | Accounts in the Karuta pool |
+| `cards.txt` | `character \| series` or `series` per line | Target characters or series |
 
 **Config (`data/bots/karuta.json`)**
 
 | Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `prefix` | String | `"k!"` | Prefix for Karuta commands |
-| `vote` | Boolean | `true` | Vote Karuta on top.gg for each account |
-| `daily` | Boolean | `true` | Claim `k!daily` via the `🧠 Quiz` button and submit a quiz answer |
-| `grab` | Boolean | `true` | Enable card grabbing |
-| `event` | Boolean | `true` | Grab seasonal event items spawned on player and server drops (no grab cooldown) |
-| `channel` | List | `[]` | Channel IDs where accounts run Karuta commands and watch drops |
-| `drop.enabled` | Boolean | `true` | Turn scheduled `k!d` player drops on or off |
-| `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account random delay between drops (seconds) |
-| `filter.bot` | Boolean | `false` | Parse drop analysis replies from `CardCompanion`, `Karibbit` and `Queen's Right Leg` instead of running OCR and `k!lu` |
-| `filter.wishlist` | Number | `50` | Minimum wishlist count to grab cards outside `cards.txt` (`0` disables) |
-| `filter.print` | Number | `100` | Maximum print number (`<=`) to grab when `filter.bot` is `false` (`0` disables; ignored when `filter.bot` is `true`) |
-| `filter.rare_print` | Boolean | `true` | Grab cards flagged with single, low or mid print badges by analyzer bots when `filter.bot` is `true` (ignored when `filter.bot` is `false`) |
+|---|---|---|---|
+| `prefix` | String | `"k!"` | Command prefix |
+| `vote` | Boolean | `true` | Vote Karuta on top.gg |
+| `daily` | Boolean | `true` | Claim `k!daily` (`🧠 Quiz`) |
+| `grab` | Boolean | `true` | Grab matching cards |
+| `event` | Boolean | `true` | Grab seasonal event items on drops (no grab cooldown) |
+| `channel` | List | `[]` | Channel IDs for commands and drop watching |
+| `drop.enabled` | Boolean | `true` | Run scheduled `k!d` player drops |
+| `drop.cooldown` | Object | `{"min": 1800, "max": 3600}` | Per-account delay between drops (seconds) |
+| `filter.bot` | Boolean | `false` | Read replies from `CardCompanion`, `Karibbit` and `Queen's Right Leg` instead of running PaddleOCR and `k!lu` |
+| `filter.wishlist` | Number | `50` | Minimum wishlist count outside `cards.txt` (`0` disables) |
+| `filter.print` | Number | `100` | Maximum print number (`<=`) when `filter.bot` is `false` (`0` disables) |
+| `filter.rare_print` | Boolean | `true` | Grab cards tagged single/low/mid print by analyzer bots when `filter.bot` is `true` |
 
-Cards are ranked in priority order: `character | series` in `cards.txt` first, `series` in `cards.txt` second, `filter.wishlist` third (highest wishlist first), and print fourth (`filter.rare_print` with `single` > `low` > `mid` when `filter.bot` is `true`, or `filter.print` with lowest print first when `filter.bot` is `false`). Each account grabs cards only from its own drop; if no card meets the criteria, the drop is skipped so its grab stays free for random server drops.
+Priority order: `character | series` in `cards.txt` -> `series` in `cards.txt` -> `filter.wishlist` (highest first) -> `filter.rare_print` (`single` > `low` > `mid`) or `filter.print` (lowest first). Each account only grabs from its own `k!d` drop; skipped drops keep that account's grab ready for random server drops.
 
 </details>
 <details>
-<summary><b>Chat</b> - Extension - <code>data/extensions/chat/</code></summary>
+<summary><b>Chat</b> · <code>data/extensions/chat/</code></summary>
 
-Connects accounts in `data/extensions/chat/tokens.txt` and simulates live conversations across every channel in `data/extensions/chat/channels.txt` using lines from `assets/messages.txt` - typing, sending, replying, adding or removing emoji reactions, editing and deleting recent messages. `modules/extensions/chat/main.py` can also be run standalone.
+Rotates accounts from `tokens.txt` across `channels.txt` using lines from `assets/messages.txt` (typing, sending, replying, reacting, editing and deleting). Can also run standalone via `python modules/extensions/chat/main.py`.
 
 | File | Format | Purpose |
-|------|--------|---------|
-| `tokens.txt` | 1 token per line | Accounts rotating in the chat pool |
-| `channels.txt` | 1 channel ID per line | Target channels receiving messages |
+|---|---|---|
+| `tokens.txt` | `TOKEN` per line | Accounts in the chat pool |
+| `channels.txt` | `CHANNEL_ID` per line | Target channels |
 
 </details>
 <details>
-<summary><b>Quest</b> - Extension - <code>data/extensions/quest.txt</code></summary>
+<summary><b>Quest</b> · <code>data/extensions/quest.txt</code></summary>
 
-Completes Discord quests (watch a video, play on desktop, stream, play an activity). This is separate from the OwO `quest` key - it targets Discord's own quest system over HTTP without opening a gateway connection. `modules/extensions/quest/main.py` can also be run standalone.
+Completes Discord platform quests (video, desktop play, stream, activity) over HTTP. Can also run standalone via `python modules/extensions/quest/main.py`.
 
 ```txt
 # 1 token per line
@@ -355,13 +298,11 @@ TOKEN_A
 TOKEN_B
 ```
 
-There is nothing else to configure.
-
 </details>
 <details>
-<summary><b>Top.gg</b> - Extension - <code>data/extensions/topgg.txt</code></summary>
+<summary><b>Top.gg</b> · <code>data/extensions/topgg.txt</code></summary>
 
-Votes for any bot on top.gg. Unlike the per-bot `vote` option inside OwO, PokeMeow and Karuta, this file lets any token vote for any bot ID. Chrome for Testing is required.
+Votes for arbitrary bot IDs on top.gg and schedules the next run from the exact cooldown shown on the vote page.
 
 ```txt
 # 1 token + 1 bot id per line
@@ -369,16 +310,16 @@ TOKEN_A 408785106942164992
 TOKEN_B 664508672713424926
 ```
 
-After voting (or if already voted), the exact remaining cooldown is read directly from the top.gg vote page before scheduling the next vote.
-
 </details>
 <details>
-<summary><b>settings.json</b> - Global - <code>data/settings.json</code></summary>
+<summary><b>Settings</b> · <code>data/settings.json</code></summary>
 
-Not keyed by token - one file for the whole tool. Optional.
+Global settings shared by all modules.
 
 ```json
 {
+    "auto_start": false,
+    "cloudflared": false,
     "captcha_solver": {
         "auto_open": false,
         "captchasonic": ["KEY_1", "KEY_2"],
@@ -392,19 +333,14 @@ Not keyed by token - one file for the whole tool. Optional.
 }
 ```
 
-**captcha_solver** - controls automatic popup behavior and maps each solver service to a list of API keys (keys that run out of balance or hit quota errors enter a temporary cooldown and recover automatically when topped up):
-
 | Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `auto_open` | Boolean | `false` | Automatically open pending captchas in a modal on any open tab (`/`, `/terminal`, `/data`, `/captcha`) so browser extensions or external solvers can solve them immediately |
-| `<service>` | List | `[]` | List of API keys for a supported [CAPTCHA SOLVER](#captcha-solver) service |
-
-**discord_webhook** - sends a Discord alert with a link to the captcha message when any account hits a captcha:
-
-| Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `url` | String | *(none)* | Webhook URL that receives the alert |
-| `content` | String | `@everyone @here` | Mention text sent with the alert |
+|---|---|---|---|
+| `auto_start` | Boolean | `false` | Start all configured bots and extensions automatically when `main.py` launches |
+| `cloudflared` | Boolean | `false` | Expose the web UI through a public `trycloudflare.com` link |
+| `captcha_solver.auto_open` | Boolean | `false` | Pop open pending captchas automatically on any open web UI tab so browser extensions can solve them immediately |
+| `captcha_solver.<service>` | List | `[]` | API keys for a [CAPTCHA SOLVER](#captcha-solver) provider (keys out of balance pause temporarily and resume once topped up) |
+| `discord_webhook.url` | String | `""` | Discord webhook URL for captcha alerts |
+| `discord_webhook.content` | String | `"@everyone @here"` | Mention text sent with webhook alerts |
 
 </details>
 
@@ -415,17 +351,17 @@ Not keyed by token - one file for the whole tool. Optional.
 <details>
 <summary><b>Tips</b></summary>
 
-- **Open the web UI from another device** on the same network: `http://<IP shown in terminal>:2010`.
-- **Avoid using overly short or generic names** such as "bear", "pink", ".,;:?!@#$%^&*" or similar. These names are highly likely to overlap with other players, which can confuse the system during message recognition and may even cause serious errors. Choose a distinct, clear, and uncommon name instead. A name like "Phamdat" can still work if it is not commonly used, because the system relies on the name to accurately match bot replies.
-- **Do not attach too many accounts to the same channel**. Doing so can flood the message flow, reduce efficiency, and make the system less reliable. If it is unavoidable, proceed with caution and only when absolutely necessary.
+- **Remote access**: Open `http://<IP shown in terminal>:2010` from another device on the network (or your VPS IP/domain) to control the dashboard remotely.
+- **Distinct display names**: Avoid short, generic or symbol-only nicknames (`bear`, `pink`, `.,;:?!`). Reply matching checks your display name, so common names can collide with other players in shared channels.
+- **Spread accounts across channels**: Putting too many accounts in one channel floods message history and slows command responses.
 
 </details>
 
 <details>
 <summary><b>OwO</b></summary>
 
-- **Do not let the inventory become too large**. An overloaded inventory can trigger excessive message overflow, and the system may only recognize the first inventory message while later ones are skipped. This prevents important information from being scanned correctly. Avoid buying large quantities of rings, stacking thousands of boxes, crates, and other bulk inventory items. A case in point is [assets/tips/owo_inventory.png](assets/tips/owo_inventory.png)
-- **Checklist/Quest features require the correct OWO settings**. To make checklist/quest work properly, you must configure the settings from the `owobs` command, as shown in the image at [assets/tips/owo_settings.png](assets/tips/owo_settings.png). Without this setup, the checklist/quest system may not function correctly.
+- **Keep inventory compact**: Large stacks of rings or dozens of item rows can push hunting gems off the first `owoinv` message so they cannot be read. Example: [assets/tips/owo_inventory.png](assets/tips/owo_inventory.png).
+- **Configure `owobs` display mode**: Checklist and quest parsing require text display mode in `owobs`, as shown in [assets/tips/owo_settings.png](assets/tips/owo_settings.png).
 
 </details>
 

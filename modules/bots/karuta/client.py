@@ -102,6 +102,8 @@ class KarutaClient(discord.Client):
                             self.logger.info(f'Already voted on top.gg (next in {format_duration(cooldown)})')
                             await asyncio.sleep(cooldown)
                             continue
+                        if outcome == 'unavailable':
+                            break
                         wait = random.randint(600, 1200)
                         self.logger.warning(f'Top.gg vote failed, retry in {format_duration(wait)}')
                         await asyncio.sleep(wait)

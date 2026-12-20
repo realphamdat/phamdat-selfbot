@@ -55,7 +55,7 @@ def boot():
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=run_loop, name='karuta_runtime', daemon=True)
     thread.start()
-    asyncio.run_coroutine_threadsafe(start_accounts(), loop)
+    asyncio.run_coroutine_threadsafe(start_accounts(), loop).result(timeout=15)
 
 
 def run_loop():
@@ -74,7 +74,8 @@ async def start_accounts():
         return
 
     if _uses_ocr(config):
-        threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
+        if not ocr.is_ready() and not ocr.is_failed():
+            threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
     else:
         ocr.release_reader()
 
@@ -113,7 +114,7 @@ def start_macro():
         coordinator.reload_filters(config)
     if not _uses_ocr(config):
         ocr.release_reader()
-    elif clients and not ocr.is_ready():
+    elif clients and not ocr.is_ready() and not ocr.is_failed():
         threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
     for client in clients:
         client.reminders_synced = False
@@ -189,7 +190,7 @@ async def reload_accounts():
             coordinator.reload_filters(config)
         if not _uses_ocr(config):
             ocr.release_reader()
-        elif clients and not ocr.is_ready():
+        elif clients and not ocr.is_ready() and not ocr.is_failed():
             threading.Thread(target=ocr.preload_reader, name='karuta_ocr_preload', daemon=True).start()
         _loaded_state = (config, tokens, cards)
         logger.debug('Reloaded config and card list')

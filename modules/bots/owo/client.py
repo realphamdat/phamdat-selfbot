@@ -74,7 +74,7 @@ class OWOClient(discord.Client):
         self.bet_blackjack = int(self.config['gamble']['blackjack']['bet'])
         self.bet_highlow = int(self.config['gamble']['highlow']['bet'])
 
-        self.giveaway_joined = set()
+        self.giveaway_joined = collections.deque(maxlen=300)
         self.boss_joined = set()
         self._gamble_seen = collections.deque(maxlen=200)
         self._quest_seen = collections.deque(maxlen=150)

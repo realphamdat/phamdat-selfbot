@@ -1,23 +1,31 @@
+import json
 import os
+import platform
 import re
+import shutil
+import stat
 import sys
+import tempfile
 import threading
-import time
+import urllib.request
+import zipfile
 from urllib.parse import urlparse
 
 from curl_cffi import requests as curl
-from DrissionPage import ChromiumOptions, ChromiumPage
 
-from modules.utils import http
+from modules.utils import http, tunnel
 from modules.utils.logger import format_duration, get_logger
 
 logger = get_logger('topgg')
 
 DEFAULT_COOLDOWN = 12 * 3600
 COOLDOWN_BUFFER = 5
+CHROME_MANIFEST_URL = 'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json'
 
 _lock = threading.Lock()
 _stop = threading.Event()
+_unavailable_warned = False
+_browser_failed = False
 
 COOLDOWN_SCRIPT = '''
 const now = Date.now();
@@ -47,6 +55,7 @@ BROWSERS = [
     ('chrome-win64', 'chrome.exe'),
     ('chrome-win32', 'chrome.exe'),
     ('chrome-linux64', 'chrome'),
+    ('chrome-linux-arm64', 'chrome'),
     ('chrome-linux', 'chrome'),
     ('chrome-mac-arm64', 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
     ('chrome-mac-x64', 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
@@ -55,23 +64,175 @@ BROWSERS = [
     ('chrome', 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
 ]
 
+SYSTEM_BROWSERS = ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')
+
 
 def stop():
     _stop.set()
 
 
 def clear_stop():
+    global _unavailable_warned, _browser_failed
+    _unavailable_warned = False
+    _browser_failed = False
     _stop.clear()
+
+
+def _warn_unavailable(message):
+    global _unavailable_warned
+    if not _unavailable_warned:
+        _unavailable_warned = True
+        logger.warning(message)
+
+
+def _chrome_platform():
+    machine = platform.machine().lower()
+    if sys.platform.startswith('win'):
+        return 'win64' if '64' in machine else 'win32'
+    if sys.platform == 'darwin':
+        return 'mac-arm64' if machine in ('arm64', 'aarch64') else 'mac-x64'
+    return 'linux-arm64' if machine in ('arm64', 'aarch64') else 'linux64'
+
+
+def _ensure_executable(folder, binary_path):
+    if os.name == 'nt':
+        return
+    targets = [
+        binary_path,
+        os.path.join(folder, 'chrome_crashpad_handler'),
+        os.path.join(folder, 'chrome-sandbox'),
+    ]
+    for item in targets:
+        if os.path.isfile(item) and not os.access(item, os.X_OK):
+            try:
+                os.chmod(item, 0o755)
+            except OSError:
+                pass
+
+
+def _extract_zip(archive_path, destination):
+    base = os.path.abspath(destination)
+    with zipfile.ZipFile(archive_path) as archive:
+        for info in archive.infolist():
+            target = os.path.abspath(os.path.join(base, info.filename))
+            if os.path.commonpath([base, target]) != base:
+                continue
+            mode = info.external_attr >> 16
+            if os.name != 'nt' and stat.S_ISLNK(mode):
+                link_target = archive.read(info).decode('utf-8')
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if os.path.lexists(target):
+                    os.remove(target)
+                os.symlink(link_target, target)
+                continue
+            archive.extract(info, base)
+            if os.name != 'nt' and mode and os.path.isfile(target):
+                os.chmod(target, mode & 0o777)
+
+
+def _system_browser_paths():
+    if os.name == 'nt':
+        roots = (
+            os.environ.get('PROGRAMFILES'),
+            os.environ.get('PROGRAMFILES(X86)'),
+            os.environ.get('LOCALAPPDATA'),
+        )
+        return [
+            os.path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe')
+            for root in roots
+            if root
+        ]
+    if sys.platform == 'darwin':
+        return [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+        ]
+    return []
 
 
 def find_browser():
     roots = (os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))
     for root in dict.fromkeys(roots):
         for folder, binary in BROWSERS:
-            path = os.path.join(root, folder, binary)
+            folder_path = os.path.join(root, folder)
+            path = os.path.join(folder_path, binary)
             if os.path.isfile(path):
+                _ensure_executable(folder_path, path)
                 return path
+
+    for name in SYSTEM_BROWSERS:
+        found = shutil.which(name)
+        if found:
+            return found
+
+    for path in _system_browser_paths():
+        if os.path.isfile(path):
+            return path
     return None
+
+
+def install_browser():
+    global _browser_failed
+    if _browser_failed:
+        return None
+    if tunnel.is_termux():
+        _browser_failed = True
+        _warn_unavailable('Vote unavailable (install Termux Chromium: pkg install x11-repo tur-repo && pkg install chromium)')
+        return None
+
+    target_platform = _chrome_platform()
+    temp_dir = tempfile.mkdtemp(prefix='topgg_install_')
+    try:
+        request = urllib.request.Request(CHROME_MANIFEST_URL, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            manifest = json.loads(response.read().decode('utf-8'))
+        downloads = manifest['channels']['Stable']['downloads']['chrome']
+        entry = next((item for item in downloads if item['platform'] == target_platform), None)
+        if entry is None:
+            _browser_failed = True
+            _warn_unavailable(f'Vote unavailable (no Chrome build for {target_platform})')
+            return None
+
+        logger.info(f'Downloading Chrome for Testing ({target_platform})')
+        archive_path = os.path.join(temp_dir, 'chrome.zip')
+        http.download_file(entry['url'], archive_path, timeout=600)
+        _extract_zip(archive_path, os.getcwd())
+        path = find_browser()
+        if path:
+            logger.info(f'Installed Chrome for Testing ({target_platform})')
+            return path
+        _browser_failed = True
+        _warn_unavailable('Vote unavailable (Chrome binary missing after extraction)')
+        return None
+    except Exception as error:
+        _browser_failed = True
+        _warn_unavailable(f'Vote unavailable (failed to download Chrome: {error})')
+        return None
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _user_agent():
+    if os.name == 'nt':
+        return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    if sys.platform == 'darwin':
+        return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    return 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+
+def _build_options(chromium_options_cls, path, profile_dir):
+    options = chromium_options_cls().set_browser_path(path).set_tmp_path(profile_dir).auto_port()
+    options.headless(True)
+    options.set_argument('--disable-gpu')
+    options.set_argument('--mute-audio')
+    options.set_argument('--window-size', '1280,800')
+    options.set_argument('--disable-blink-features', 'AutomationControlled')
+    options.set_user_agent(_user_agent())
+    if sys.platform.startswith(('linux', 'android')) or tunnel.is_termux():
+        options.set_argument('--no-sandbox')
+        options.set_argument('--disable-setuid-sandbox')
+        options.set_argument('--disable-dev-shm-usage')
+    return options
 
 
 def _wait_url(page, text, steps):
@@ -80,7 +241,8 @@ def _wait_url(page, text, steps):
             return False
         if text in page.url:
             return True
-        time.sleep(0.5)
+        if _stop.wait(0.5):
+            return False
     return False
 
 
@@ -132,17 +294,35 @@ def _authorize_oauth(auth_url, token):
 
 
 def _vote(bot_id, token):
-    path = find_browser()
-    if not path:
-        logger.error('Chrome for Testing binary not found')
-        return None, 0
+    global _browser_failed
+    if _browser_failed:
+        return 'unavailable', 0
+
+    try:
+        from DrissionPage import ChromiumOptions, ChromiumPage
+    except ImportError as error:
+        _browser_failed = True
+        _warn_unavailable(f'Vote unavailable ({error})')
+        return 'unavailable', 0
+
+    path = find_browser() or install_browser()
+    if not path or _stop.is_set():
+        return ('unavailable' if not path else None), 0
     logger.debug(f'Starting vote for bot {bot_id}')
 
     vote_url = f'https://top.gg/bot/{bot_id}/vote'
     login_url = f'https://top.gg/auth/login?redir=%2Fbot%2F{bot_id}%2Fvote'
 
-    page = ChromiumPage(ChromiumOptions().set_browser_path(path).auto_port())
+    profile_dir = tempfile.mkdtemp(prefix='topgg_profile_')
+    page = None
     try:
+        try:
+            page = ChromiumPage(_build_options(ChromiumOptions, path, profile_dir))
+        except Exception as error:
+            _browser_failed = True
+            _warn_unavailable(f'Vote unavailable (Chrome failed to start: {error})')
+            return 'unavailable', 0
+
         for attempt in range(1, http.DEFAULT_ATTEMPTS + 1):
             if _stop.is_set():
                 return None, 0
@@ -206,10 +386,12 @@ def _vote(bot_id, token):
         cooldown = _resolve_cooldown(page)
         return outcome, cooldown
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        if page is not None:
+            try:
+                page.quit()
+            except Exception:
+                pass
+        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def _click_containing(page, *words):
@@ -226,7 +408,7 @@ def _click_containing(page, *words):
 def _dismiss_consent(page):
     _click_containing(page, 'agree', 'accept')
     _click_containing(page, 'reject', 'refuse', 'decline')
-    time.sleep(0.5)
+    _stop.wait(0.5)
 
 
 def _body(page):
@@ -284,7 +466,8 @@ def _resolve_cooldown(page):
         cooldown = _extract_cooldown(page)
         if cooldown > 0:
             return cooldown
-        time.sleep(0.8)
+        if _stop.wait(0.8):
+            break
     return DEFAULT_COOLDOWN
 
 
@@ -307,7 +490,8 @@ def _wait_vote_ready(page):
             except Exception:
                 pass
         _dismiss_consent(page)
-        time.sleep(1)
+        if _stop.wait(1):
+            return None
     return None
 
 
@@ -328,7 +512,8 @@ def _wait_confirmation(page):
     for _ in range(15):
         if _stop.is_set():
             return None
-        time.sleep(1)
+        if _stop.wait(1):
+            return None
         body_text = _body(page)
         if any(keyword in body_text for keyword in ('thanks for voting', 'thank you for voting', 'voted for', 'vote received')):
             return 'voted'

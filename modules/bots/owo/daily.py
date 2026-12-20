@@ -2,7 +2,7 @@ import asyncio
 import datetime
 import re
 import time
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from modules.utils.logger import format_duration
 
@@ -14,7 +14,10 @@ class Daily:
         if reset_at > current_time:
             return int(reset_at - current_time) + 60
 
-        now = datetime.datetime.now(ZoneInfo('America/Los_Angeles'))
+        try:
+            now = datetime.datetime.now(ZoneInfo('America/Los_Angeles'))
+        except ZoneInfoNotFoundError:
+            now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-8)))
         reset = (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return int(reset.timestamp() - now.timestamp()) + 60
 

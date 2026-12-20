@@ -99,7 +99,8 @@ class TaskManager:
             while self._running:
                 if self.client.can_run():
                     try:
-                        await Vote.vote(self.client)
+                        if not await Vote.vote(self.client):
+                            break
                     except Exception:
                         self.client.logger.exception('Vote error')
                 await asyncio.sleep(random.uniform(30, 60))

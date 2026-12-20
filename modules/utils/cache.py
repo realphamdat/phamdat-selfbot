@@ -10,7 +10,7 @@ _lock = threading.RLock()
 
 
 def _load():
-    data = read_json('data/caches.json', {})
+    data = read_json('data/caches.json', {}) or {}
     data.setdefault('captchas', {})
     return data
 

@@ -111,16 +111,21 @@ def setup_logging():
     root = logging.getLogger()
     root.setLevel(logging.WARNING)
 
-    try:
-        sys.__stdout__.reconfigure(encoding='utf-8', errors='replace')
-        sys.__stderr__.reconfigure(encoding='utf-8', errors='replace')
-    except Exception:
-        pass
+    for stream in (sys.__stdout__, sys.__stderr__):
+        if stream is None:
+            continue
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace', line_buffering=True)
+        except Exception:
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except Exception:
+                pass
 
     for existing in list(root.handlers):
         root.removeHandler(existing)
 
-    console = logging.StreamHandler(sys.__stdout__)
+    console = logging.StreamHandler(sys.__stdout__ or sys.stdout)
     console.setLevel(logging.INFO)
     console.setFormatter(logging.Formatter(
         '%(asctime)s [%(levelname)s] [%(name)s] %(message)s',
@@ -134,7 +139,7 @@ def setup_logging():
     root.addHandler(handler)
     logging.captureWarnings(True)
 
-    if not _streams_hooked:
+    if not _streams_hooked and sys.__stdout__ is not None and sys.__stderr__ is not None:
         sys.stdout = TerminalStream(sys.__stdout__, 'INFO')
         sys.stderr = TerminalStream(sys.__stderr__, 'ERROR')
         _streams_hooked = True
@@ -147,6 +152,9 @@ def setup_logging():
         'paddle',
         'paddlex',
         'paddleocr',
+        'huggingface_hub',
+        'modelscope',
+        'filelock',
         'urllib3',
         'PIL',
         'asyncio',

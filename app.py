@@ -6,8 +6,8 @@ import threading
 import flask
 from flask_socketio import SocketIO
 
-from modules.utils import cache, solver, websocket
-from modules.utils.data_store import read_text, validate_json_text, write_text
+from modules.utils import cache, solver, tunnel, websocket
+from modules.utils.data_store import read_json, read_text, validate_json_text, write_text
 from modules.utils.logger import get_logger, get_websocket_handler
 
 logger = get_logger('app')
@@ -251,4 +251,9 @@ def run_server(host, port):
     lan_ip = _get_lan_ip()
     lan_suffix = f' (LAN: http://{lan_ip}:{port})' if lan_ip else ''
     logger.info(f'Web server listening on http://localhost:{port}{lan_suffix}')
-    socketio.run(app, host=host, port=port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)
+    if (read_json('data/settings.json', {}) or {}).get('cloudflared'):
+        tunnel.start(port)
+    try:
+        socketio.run(app, host=host, port=port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)
+    finally:
+        tunnel.stop(port)

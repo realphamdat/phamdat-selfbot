@@ -12,12 +12,24 @@ def read_text(path, default=''):
         return default
 
 
+def _atomic_write(path, writer, suffix):
+    folder = os.path.dirname(path) or '.'
+    os.makedirs(folder, exist_ok=True)
+    descriptor, temp_path = tempfile.mkstemp(prefix='.tmp-', suffix=suffix, dir=folder, text=True)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as handle:
+            writer(handle)
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+
+
 def write_text(path, content):
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    with open(path, 'w', encoding='utf-8') as handle:
-        handle.write(content)
+    _atomic_write(path, lambda handle: handle.write(content), '.txt')
 
 
 def read_lines(path):
@@ -38,20 +50,11 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
-    folder = os.path.dirname(path) or '.'
-    os.makedirs(folder, exist_ok=True)
-    descriptor, temp_path = tempfile.mkstemp(prefix='.tmp-', suffix='.json', dir=folder, text=True)
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
-            json.dump(data, handle, indent=4, ensure_ascii=False)
-            handle.write('\n')
-        os.replace(temp_path, path)
-    except Exception:
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        raise
+    def _dump(handle):
+        json.dump(data, handle, indent=4, ensure_ascii=False)
+        handle.write('\n')
+
+    _atomic_write(path, _dump, '.json')
 
 
 def validate_json_text(content):

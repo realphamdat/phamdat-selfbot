@@ -2,6 +2,7 @@ import difflib
 import gc
 import io
 import os
+import platform
 import re
 import threading
 import unicodedata
@@ -35,11 +36,16 @@ _PLAIN_DIGITS = str.maketrans({'O': '0', 'o': '0', 'I': '1', 'l': '1', '|': '1'}
 
 _reader = None
 _ready = False
+_failed = False
 _lock = threading.Lock()
 
 
 def is_ready():
     return _ready
+
+
+def is_failed():
+    return _failed
 
 
 def _warmup(reader):
@@ -55,7 +61,7 @@ def _get_reader():
         return _load_reader()
 
 
-def _build_reader(device):
+def _build_reader(device, use_mkldnn=True):
     import paddleocr
 
     options = {
@@ -67,18 +73,33 @@ def _build_reader(device):
         'device': device,
     }
     if device == 'cpu':
-        options['enable_mkldnn'] = True
-        options['cpu_threads'] = os.cpu_count() or 4
+        options['cpu_threads'] = min(4, os.cpu_count() or 4)
+        if use_mkldnn and platform.machine().lower() in ('x86_64', 'amd64'):
+            options['enable_mkldnn'] = True
     reader = paddleocr.PaddleOCR(**options)
     _warmup(reader)
     return reader
 
 
+def _load_cpu_reader():
+    is_x86 = platform.machine().lower() in ('x86_64', 'amd64')
+    try:
+        return _build_reader('cpu', use_mkldnn=is_x86)
+    except Exception as error:
+        if not is_x86:
+            raise
+        logger.warning(f'CPU MKLDNN OCR init failed ({error}), retrying without MKLDNN')
+        return _build_reader('cpu', use_mkldnn=False)
+
+
 def _load_reader():
-    global _reader, _ready
+    global _reader, _ready, _failed
     if _reader is not None:
         return _reader
 
+    threads = str(min(4, os.cpu_count() or 4))
+    os.environ.setdefault('OMP_NUM_THREADS', threads)
+    os.environ.setdefault('MKL_NUM_THREADS', threads)
     os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK', 'True')
     os.environ.setdefault('GLOG_minloglevel', '2')
     with warnings.catch_warnings():
@@ -92,29 +113,35 @@ def _load_reader():
                 label = 'GPU'
             except Exception as error:
                 logger.warning(f'GPU OCR init failed ({error}), falling back to CPU')
-                reader = _build_reader('cpu')
+                reader = _load_cpu_reader()
                 label = 'CPU'
         else:
-            reader = _build_reader('cpu')
+            reader = _load_cpu_reader()
             label = 'CPU'
 
     _reader = reader
     _ready = True
+    _failed = False
     logger.debug(f'Loaded and warmed up PaddleOCR ({label})')
     return _reader
 
 
 def preload_reader():
+    global _failed
+    if _ready or _failed:
+        return
     try:
         _get_reader()
     except Exception as error:
-        logger.warning(f'Failed to preload PaddleOCR: {error}')
+        _failed = True
+        logger.warning(f'PaddleOCR unavailable ({error}), local card grabbing disabled')
 
 
 def release_reader():
-    global _reader, _ready
+    global _reader, _ready, _failed
     with _lock:
         _ready = False
+        _failed = False
         reader, _reader = _reader, None
         if reader is not None:
             reader.close()

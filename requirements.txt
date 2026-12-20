@@ -6,15 +6,15 @@ tzdata
 discord_protos
 flask
 flask-socketio
+pycloudflared
 requests
 emoji
 brotli
 Pillow
 numpy
-opencv-contrib-python
+onnxruntime
 torch
 torchvision
-onnxruntime
 paddlepaddle==3.2.2
 paddleocr
 DrissionPage

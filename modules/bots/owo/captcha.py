@@ -9,16 +9,27 @@ from PIL import Image
 from modules.bots.owo.oauth import CaptchaSolver
 from modules.utils import cache, http, solver, websocket
 from modules.utils.component import Component
+from modules.utils.logger import get_logger
 from modules.utils.onnx import OnnxSolver
+
+logger = get_logger('owo.captcha')
 
 HCAPTCHA_PAGE_URL = 'https://owobot.com/captcha'
 HCAPTCHA_SITEKEY = 'a6a1d5ce-612d-472d-8e37-7601408fbc09'
 MAX_HCAPTCHA_ATTEMPTS = http.DEFAULT_ATTEMPTS
+MODEL_URL = 'https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/owo_captcha.onnx'
 
-_solver = OnnxSolver('assets/models/owo_captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3)
+_solver = OnnxSolver('assets/models/owo_captcha.onnx', 'abcdefghijklmnopqrstuvwxyz', 384, 0.3, model_url=MODEL_URL)
 
 
 class Captcha:
+    @staticmethod
+    def preload():
+        try:
+            _solver.preload()
+        except Exception as error:
+            logger.warning(f'Image captcha auto-solver unavailable ({error}), using web solve')
+
     @staticmethod
     def _cancel_hcaptcha_task(client):
         task = getattr(client, '_hcaptcha_task', None)
@@ -113,6 +124,9 @@ class Captcha:
                 answer = await _solver.solve(image_url, count)
             except (aiohttp.ClientError, asyncio.TimeoutError) as error:
                 client.logger.warning(f'Failed to download image captcha: {error}')
+                return
+            except (ImportError, OSError) as error:
+                client.logger.warning(f'Image captcha auto-solver unavailable ({error}), waiting for web solve')
                 return
             except Exception:
                 client.logger.exception('Failed to auto-solve image captcha')

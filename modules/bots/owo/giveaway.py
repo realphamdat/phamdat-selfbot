@@ -13,15 +13,15 @@ class Giveaway:
 
         button = next((item for item in Component.buttons(message) if not item.disabled), None)
         if button is None:
-            client.giveaway_joined.add(message.id)
+            client.giveaway_joined.append(message.id)
             return
 
         try:
             await button.click()
-            client.giveaway_joined.add(message.id)
+            client.giveaway_joined.append(message.id)
             client.logger.info(f'Joined giveaway ({message.id})')
         except discord.HTTPException as error:
             if 'COMPONENT_VALIDATION_FAILED' in str(error):
-                client.giveaway_joined.add(message.id)
+                client.giveaway_joined.append(message.id)
             else:
                 client.logger.warning(f'Failed to join giveaway {message.id} (HTTP {error.status})')

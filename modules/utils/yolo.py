@@ -1,6 +1,7 @@
 import asyncio
 import io
 import math
+import os
 import sys
 import threading
 import types
@@ -125,18 +126,29 @@ def _ensure_yolo_modules(torch, nn):
 
 
 class YoloSolver:
-    def __init__(self, model_path, size=640, confidence=0.25, iou_threshold=0.45):
+    def __init__(self, model_path, size=640, confidence=0.25, iou_threshold=0.45, model_url=None):
         self.model_path = model_path
         self.size = size
         self.confidence = confidence
         self.iou_threshold = iou_threshold
+        self.model_url = model_url
         self.network = None
         self.names = None
         self.stride = 32
         self.device = None
         self.lock = threading.Lock()
 
-    def _load(self, torch, nn):
+    def _load(self):
+        import torch
+        import torch.nn as nn
+        import torchvision.ops
+
+        if not os.path.isfile(self.model_path):
+            if not self.model_url:
+                raise FileNotFoundError(self.model_path)
+            logger.info(f'Downloading {self.model_path}')
+            http.download_file(self.model_url, self.model_path)
+
         _ensure_yolo_modules(torch, nn)
         device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
         checkpoint = torch.load(self.model_path, map_location=device, weights_only=False)
@@ -147,18 +159,21 @@ class YoloSolver:
         self.network = network
         logger.debug(f'Loaded {self.model_path} ({device.type.upper()})')
 
+    def preload(self):
+        with self.lock:
+            if self.network is None:
+                self._load()
+
     def predict(self, data, max_count=0):
-        import cv2
         import torch
-        import torch.nn as nn
-        import torchvision
+        import torchvision.ops
 
         with self.lock:
             if self.network is None:
-                self._load(torch, nn)
+                self._load()
 
-            image = np.asarray(ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB'))
-            height, width = image.shape[:2]
+            source = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB')
+            width, height = source.size
             ratio = min(self.size / height, self.size / width)
             new_width, new_height = int(round(width * ratio)), int(round(height * ratio))
             target_height = math.ceil((height * ratio) / self.stride) * self.stride
@@ -167,11 +182,13 @@ class YoloSolver:
             pad_height = (target_height - new_height) / 2
 
             if (width, height) != (new_width, new_height):
-                image = cv2.resize(image, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
+                source = source.resize((new_width, new_height), Image.BILINEAR)
 
             top, bottom = int(round(pad_height - 0.1)), int(round(pad_height + 0.1))
             left, right = int(round(pad_width - 0.1)), int(round(pad_width + 0.1))
-            padded = cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+            canvas = Image.new('RGB', (new_width + left + right, new_height + top + bottom), (114, 114, 114))
+            canvas.paste(source, (left, top))
+            padded = np.asarray(canvas)
             tensor = torch.from_numpy(np.ascontiguousarray(padded.transpose((2, 0, 1)))).to(self.device).float().div(255.0).unsqueeze(0)
 
             with torch.inference_mode():
@@ -202,5 +219,7 @@ class YoloSolver:
         return ''.join(str(self.names[int(class_ids[index])]) for index in order)
 
     async def solve(self, url, max_count=0):
+        if self.network is None:
+            await asyncio.to_thread(self.preload)
         data = await http.fetch_bytes(url, timeout=15, attempts=http.DEFAULT_ATTEMPTS)
         return await asyncio.to_thread(self.predict, data, max_count)

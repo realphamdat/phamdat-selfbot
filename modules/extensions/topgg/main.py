@@ -32,13 +32,15 @@ def vote_target(token, bot_id, index, total):
     outcome, cooldown = topgg.vote(bot_id, token)
     if outcome == 'voted':
         logger.info(f'Voted for bot {bot_id} ({index}/{total}, next in {format_duration(cooldown)})')
-        return cooldown
+        return outcome, cooldown
     if outcome == 'already':
         logger.info(f'Already voted for bot {bot_id} ({index}/{total}, next in {format_duration(cooldown)})')
-        return cooldown
+        return outcome, cooldown
+    if outcome == 'unavailable':
+        return outcome, 0
     wait = random.randint(RETRY_MIN, RETRY_MAX)
     logger.warning(f'Vote failed for bot {bot_id} ({index}/{total}), retry in {format_duration(wait)}')
-    return wait
+    return outcome, wait
 
 
 def main(stop_event=None):
@@ -60,7 +62,9 @@ def main(stop_event=None):
             if time.time() < next_at:
                 continue
             logger.debug(f'Voting ({index}/{len(entries)}) for bot {bot_id}')
-            delay = vote_target(token, bot_id, index, len(entries))
+            outcome, delay = vote_target(token, bot_id, index, len(entries))
+            if outcome == 'unavailable':
+                return
             item[2] = time.time() + delay
         next_due = min(max(1.0, item[2] - time.time()) for item in schedule)
         if stop_event.wait(next_due):

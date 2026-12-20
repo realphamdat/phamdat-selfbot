@@ -185,7 +185,7 @@ class Coordinator:
         if not self.channel_ids or not self.config.get('drop', {}).get('enabled'):
             return False
         ocr_required = bool(self.config.get('grab') and not self._uses_bot_filter())
-        if ocr_required and not ocr.is_ready():
+        if ocr_required and not ocr.is_ready() and not ocr.is_failed():
             return False
         if all(self._pending_drops[channel_id] > 0 for channel_id in self.channel_ids):
             return False
@@ -810,6 +810,9 @@ class Coordinator:
             logger.debug('Server drop ignored (no grab-ready account)')
             return
 
+        if not self._uses_bot_filter() and ocr.is_failed():
+            return
+
         self._pending_drops[message.channel.id] += 1
         asyncio.create_task(self._process_drop(message, dropper, card_count))
 
@@ -862,6 +865,8 @@ class Coordinator:
         return accessible
 
     async def _collect_ocr_cards(self, message, dropper, card_count, deadline, target_logger, filter_config):
+        if ocr.is_failed():
+            return None
         try:
             data = await ocr.fetch_drop_bytes(message.attachments[0].url)
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:

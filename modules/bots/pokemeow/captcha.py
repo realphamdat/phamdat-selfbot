@@ -6,13 +6,30 @@ import aiohttp
 import discord
 
 from modules.utils import cache, http, websocket
-from modules.utils.logger import format_duration
+from modules.utils.logger import format_duration, get_logger
 from modules.utils.yolo import YoloSolver
 
-_solver = YoloSolver('assets/models/pokemeow_captcha.pt', size=640, confidence=0.25, iou_threshold=0.45)
+logger = get_logger('pokemeow.captcha')
+
+MODEL_URL = 'https://github.com/realphamdat/phamdat-selfbot/releases/download/assets/pokemeow_captcha.pt'
+
+_solver = YoloSolver(
+    'assets/models/pokemeow_captcha.pt',
+    size=640,
+    confidence=0.25,
+    iou_threshold=0.45,
+    model_url=MODEL_URL,
+)
 
 
 class Captcha:
+    @staticmethod
+    def preload():
+        try:
+            _solver.preload()
+        except Exception as error:
+            logger.warning(f'Captcha auto-solver unavailable ({error}), using web solve')
+
     @staticmethod
     def _embed_text(message):
         parts = [message.content or '']
@@ -175,6 +192,9 @@ class Captcha:
                 answer = await _solver.solve(image_url, max_count=6)
             except (aiohttp.ClientError, asyncio.TimeoutError) as error:
                 client.logger.warning(f'Failed to download captcha image: {error}')
+                return
+            except (ImportError, OSError) as error:
+                client.logger.warning(f'Captcha auto-solver unavailable ({error}), waiting for web solve')
                 return
             except Exception:
                 client.logger.exception('Captcha solver error')

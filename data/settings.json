@@ -1,4 +1,6 @@
 {
+    "auto_start": false,
+    "cloudflared": false,
     "captcha_solver": {
         "auto_open": false,
         "captchasonic": [],

@@ -49,7 +49,7 @@ def boot():
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=run_loop, name='owo_runtime', daemon=True)
     thread.start()
-    asyncio.run_coroutine_threadsafe(start_accounts(), loop)
+    asyncio.run_coroutine_threadsafe(start_accounts(), loop).result(timeout=15)
 
 
 def run_loop():
@@ -65,6 +65,9 @@ async def start_accounts():
     if not accounts:
         logger.debug('No accounts configured')
         return
+
+    if any(account.get('solve_image_captcha') for account in accounts.values()):
+        threading.Thread(target=Captcha.preload, name='owo_captcha_preload', daemon=True).start()
 
     total = len(accounts)
     logger.info(f'Connecting {total} account(s)')

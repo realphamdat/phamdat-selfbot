@@ -29,7 +29,7 @@ class Huntbot:
                 with Image.open(image_path) as image:
                     array = np.array(image.convert('RGBA'))
                     width, height = image.size
-                letter = image_path.replace('\\', '/').split('/')[-1].split('.')[0]
+                letter = os.path.splitext(os.path.basename(image_path))[0]
                 templates.append((array, array[:, :, 3] > 0, width, height, letter))
             Huntbot._templates = templates
             return templates
