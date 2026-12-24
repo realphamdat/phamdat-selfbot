@@ -1,5 +1,6 @@
 {
     "auto_start": false,
+    "client_source": "chrome",
     "cloudflared": false,
     "captcha_solver": {
         "auto_open": false,

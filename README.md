@@ -288,10 +288,12 @@ Rotates accounts from `tokens.txt` across `channels.txt` using lines from `asset
 Completes Discord platform quests (video, desktop play, stream, activity) over HTTP. Can also run standalone via `python modules/extensions/quest/main.py`.
 
 ```txt
-# 1 token per line
+# TOKEN or TOKEN|SOURCE per line
 TOKEN_A
-TOKEN_B
+TOKEN_B|firefox
 ```
+
+`SOURCE` is the browser the token came from (`chrome`, `brave`, `edge`, `firefox`); lines without it fall back to `client_source` in `data/settings.json`. A token taken from a different client than the one declared gets invalidated by Discord right after login, so always declare the real source. Do not probe the token with other tools before running the bot.
 
 </details>
 <details>
@@ -314,6 +316,7 @@ Global settings shared by all modules.
 ```json
 {
     "auto_start": false,
+    "client_source": "chrome",
     "cloudflared": false,
     "captcha_solver": {
         "auto_open": false,
@@ -331,6 +334,7 @@ Global settings shared by all modules.
 | Key | Type | Default | Purpose |
 |---|---|---|---|
 | `auto_start` | Boolean | `false` | Start all configured bots and extensions automatically when `main.py` launches |
+| `client_source` | String | `"chrome"` | Client identity the tokens were taken from: `chrome`, `brave`, `edge`, `firefox`, or `discord_desktop`. Discord binds each token to the client that created it and invalidates it when the tool presents a different one, so this must match the token source |
 | `cloudflared` | Boolean | `false` | Expose the web UI through a public `trycloudflare.com` link |
 | `captcha_solver.auto_open` | Boolean | `false` | Pop open pending captchas automatically on any open web UI tab so browser extensions can solve them immediately |
 | `captcha_solver.<service>` | List | `[]` | API keys for a [CAPTCHA SOLVER](#captcha-solver) provider (keys out of balance pause temporarily and resume once topped up) |

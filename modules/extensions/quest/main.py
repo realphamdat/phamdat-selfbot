@@ -1,9 +1,7 @@
-import base64
 import json
 import logging
 import os
 import random
-import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,10 +11,11 @@ from urllib.parse import parse_qs, quote, urlparse
 import requests
 from requests.adapters import HTTPAdapter
 
+from modules.utils import identity
+
 logger = logging.getLogger('quest')
 
 API_BASE = 'https://discord.com/api/v9'
-DEFAULT_BUILD_NUMBER = 504649
 POLL_INTERVAL = 300
 AUTO_ACCEPT = True
 CLAIM_REWARDS = True
@@ -24,12 +23,6 @@ ACHIEVEMENT_BYPASS = False
 VIDEO_WORKERS = 2
 GAME_WORKERS = 1
 EXCLUDED_QUESTS = set()
-
-USER_AGENT = (
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 '
-    'Electron/32.2.7 Safari/537.36'
-)
 
 BLACKLISTED_QUEST_ID = '1412491570820812933'
 CONSOLE_KEYS = {'PLAY_ON_XBOX', 'PLAY_ON_PLAYSTATION'}
@@ -62,65 +55,30 @@ def format_duration(seconds):
     return ' '.join(parts)
 
 
-def read_tokens():
+def read_accounts(default_source):
     for path in ('data/extensions/quest.txt', 'quest.txt'):
         if not os.path.isfile(path):
             continue
-        with open(path, encoding='utf-8') as handle:
-            return list(dict.fromkeys(
-                stripped
-                for line in handle
-                if (stripped := line.strip()) and not stripped.startswith('#')
-            ))
+        accounts = []
+        seen = set()
+        with open(path, encoding='utf-8-sig') as handle:
+            for line in handle:
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#'):
+                    continue
+                token, _, source = stripped.partition('|')
+                token = token.strip()
+                if not token or token in seen:
+                    continue
+                seen.add(token)
+                accounts.append((token, source.strip() or default_source))
+        return accounts
     return []
 
 
-def fetch_latest_build_number():
-    browser_agent = (
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-        '(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
-    )
-    try:
-        response = requests.get('https://discord.com/app', headers={'User-Agent': browser_agent}, timeout=15)
-        if response.status_code == 200:
-            scripts = (
-                re.findall(r'/assets/([a-f0-9]+)\.js', response.text)
-                or [match.split('/')[-1][:-3] for match in re.findall(r'src="(/assets/[^"]+\.js)"', response.text)]
-            )
-            for asset_hash in scripts[-5:]:
-                asset_response = requests.get(
-                    f'https://discord.com/assets/{asset_hash}.js',
-                    headers={'User-Agent': browser_agent},
-                    timeout=15,
-                )
-                match = re.search(r'buildNumber["\s:]+["\s]*(\d{5,7})', asset_response.text)
-                if match:
-                    return int(match.group(1))
-    except Exception:
-        pass
-    return DEFAULT_BUILD_NUMBER
-
-
-def make_super_properties(build_number):
-    return base64.b64encode(json.dumps({
-        'os': 'Windows',
-        'browser': 'Discord Client',
-        'release_channel': 'stable',
-        'client_version': '1.0.9175',
-        'os_version': '10.0.26100',
-        'os_arch': 'x64',
-        'app_arch': 'x64',
-        'system_locale': 'en-US',
-        'browser_user_agent': USER_AGENT,
-        'browser_version': '32.2.7',
-        'client_build_number': build_number,
-        'native_build_number': 59498,
-        'client_event_source': None,
-    }).encode()).decode()
-
-
 class DiscordAPI:
-    def __init__(self, token, build_number):
+    def __init__(self, token, client_identity):
+        self.identity = client_identity
         self.session = requests.Session()
         pool = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         self.session.mount('https://', pool)
@@ -130,21 +88,27 @@ class DiscordAPI:
             'Content-Type': 'application/json',
             'Accept': '*/*',
             'Accept-Language': 'en-US,en;q=0.9',
-            'User-Agent': USER_AGENT,
-            'X-Super-Properties': make_super_properties(build_number),
             'X-Discord-Locale': 'en-US',
             'X-Discord-Timezone': 'Asia/Ho_Chi_Minh',
             'Origin': 'https://discord.com',
             'Referer': 'https://discord.com/channels/@me',
+            **client_identity.rest_headers(),
         })
 
+    def _sync_identity(self):
+        if self.identity.refresh():
+            self.session.headers.update(self.identity.rest_headers())
+
     def get(self, path, **kwargs):
+        self._sync_identity()
         return self.session.get(f'{API_BASE}{path}', timeout=15, **kwargs)
 
     def post(self, path, payload=None, **kwargs):
+        self._sync_identity()
         return self.session.post(f'{API_BASE}{path}', json=payload, timeout=15, **kwargs)
 
     def delete(self, path, **kwargs):
+        self._sync_identity()
         return self.session.delete(f'{API_BASE}{path}', timeout=15, **kwargs)
 
     def validate_token(self, index=1):
@@ -780,10 +744,10 @@ class QuestAutocompleter:
         self.logger.debug('Stopped')
 
 
-def run_account(token, build_number, stop_event, index=1):
+def run_account(token, client_identity, stop_event, index=1):
     if stop_event.is_set():
         return
-    api = DiscordAPI(token, build_number)
+    api = DiscordAPI(token, client_identity)
     user = api.validate_token(index)
     if not user or stop_event.is_set():
         return
@@ -793,22 +757,35 @@ def run_account(token, build_number, stop_event, index=1):
 
 def main(stop_event=None):
     stop_event = stop_event or threading.Event()
-    tokens = read_tokens()
-    if not tokens:
+    accounts = read_accounts(identity.default_source())
+    if not accounts:
         logger.debug('No accounts configured')
         return
-    logger.info(f'Connecting {len(tokens)} account(s)')
-    build_number = fetch_latest_build_number()
+    identities = {}
+    failed_sources = set()
+    for _, source in accounts:
+        if source in identities or source in failed_sources:
+            continue
+        try:
+            identities[source] = identity.build(source)
+        except Exception as error:
+            logger.error(f'Client source {source!r} unavailable: {error}')
+            failed_sources.add(source)
+    ready = [(token, identities[source]) for token, source in accounts if source in identities]
+    if not ready:
+        logger.error('No account with a usable client identity')
+        return
+    logger.info(f'Connecting {len(ready)} account(s)')
     if stop_event.is_set():
         return
     account_threads = [
         threading.Thread(
             target=run_account,
-            args=(token, build_number, stop_event, index),
+            args=(token, client_identity, stop_event, index),
             name=f'quest_account_{index}',
             daemon=True,
         )
-        for index, token in enumerate(tokens, 1)
+        for index, (token, client_identity) in enumerate(ready, 1)
     ]
     for thread in account_threads:
         thread.start()

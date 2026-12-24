@@ -3,6 +3,7 @@ import signal
 
 from app import run_server, set_bot_manager, socketio
 from bot import BotManager
+from modules.utils import identity
 from modules.utils.data_store import read_json
 from modules.utils.logger import get_logger, get_websocket_handler, setup_logging
 from modules.utils.websocket import set_socketio
@@ -30,6 +31,8 @@ def main():
 
     set_socketio(socketio)
     get_websocket_handler().set_socketio(socketio)
+
+    identity.patch_discord_library(identity.load(identity.default_source()))
 
     bot_manager = BotManager()
     set_bot_manager(bot_manager)

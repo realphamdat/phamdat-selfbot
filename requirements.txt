@@ -1,4 +1,5 @@
-git+https://github.com/dolfies/discord.py-self.git
+# Pinned: modules/utils/identity.py patches internal classes that move between releases
+git+https://github.com/dolfies/discord.py-self.git@f3301d9a0a8561885c926a98524db37734b4cf67
 aiohttp
 curl_cffi
 tzlocal
