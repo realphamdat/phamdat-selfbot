@@ -84,6 +84,11 @@ async def run_client(client, token_text, index=1):
         pass
     except discord.LoginFailure:
         logger.error(f'Account #{index} login failed: invalid token')
+    except discord.ConnectionClosed as error:
+        if error.code == 4004:
+            logger.error(f'Account #{index} gateway authentication failed (4004)')
+        else:
+            logger.error(f'Account #{index} gateway closed ({error.code}): {error.reason}')
     except Exception as error:
         logger.error(f'Account #{index} client error: {error}')
     finally:

@@ -3,7 +3,7 @@ import random
 import threading
 import time
 
-from modules.utils import topgg
+from modules.utils import identity, topgg
 from modules.utils.logger import format_duration
 
 logger = logging.getLogger('topgg')
@@ -22,14 +22,16 @@ def read_entries():
                     continue
                 parts = stripped.split()
                 if len(parts) >= 2 and parts[1].isdigit():
-                    entries.append((parts[0], parts[1]))
+                    token, source, _ = identity.parse_token_entry(parts[0])
+                    if token:
+                        entries.append((token, parts[1], source))
     except FileNotFoundError:
         return []
     return entries
 
 
-def vote_target(token, bot_id, index, total):
-    outcome, cooldown = topgg.vote(bot_id, token)
+def vote_target(token, bot_id, index, total, client_source=None):
+    outcome, cooldown = topgg.vote(bot_id, token, client_source=client_source)
     if outcome == 'voted':
         logger.info(f'Voted for bot {bot_id} ({index}/{total}, next in {format_duration(cooldown)})')
         return outcome, cooldown
@@ -50,7 +52,7 @@ def main(stop_event=None):
         logger.debug('No accounts configured')
         return
     logger.info(f'Loaded {len(entries)} vote target(s)')
-    schedule = [[token, bot_id, 0.0] for token, bot_id in entries]
+    schedule = [[token, bot_id, source, 0.0] for token, bot_id, source in entries]
     cycle = 0
     while not stop_event.is_set():
         cycle += 1
@@ -58,15 +60,15 @@ def main(stop_event=None):
         for index, item in enumerate(schedule, 1):
             if stop_event.is_set():
                 break
-            token, bot_id, next_at = item
+            token, bot_id, source, next_at = item
             if time.time() < next_at:
                 continue
             logger.debug(f'Voting ({index}/{len(entries)}) for bot {bot_id}')
-            outcome, delay = vote_target(token, bot_id, index, len(entries))
+            outcome, delay = vote_target(token, bot_id, index, len(entries), client_source=source)
             if outcome == 'unavailable':
                 return
-            item[2] = time.time() + delay
-        next_due = min(max(1.0, item[2] - time.time()) for item in schedule)
+            item[3] = time.time() + delay
+        next_due = min(max(1.0, item[3] - time.time()) for item in schedule)
         if stop_event.wait(next_due):
             break
 

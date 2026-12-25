@@ -7,7 +7,7 @@ from modules.bots.karuta import ocr
 from modules.bots.karuta.client import KarutaClient
 from modules.bots.karuta.coordinator import Coordinator
 from modules.bots.karuta.default import KARUTA_DEFAULT_CONFIG
-from modules.utils import cache
+from modules.utils import cache, identity
 from modules.utils.data_store import deep_merge, read_json, read_lines
 from modules.utils.logger import get_logger
 
@@ -27,7 +27,14 @@ def _uses_ocr(config):
 def _load_config_and_tokens():
     raw_config = read_json('data/bots/karuta.json', {}) or {}
     config = deep_merge(KARUTA_DEFAULT_CONFIG, raw_config if isinstance(raw_config, dict) else {})
-    tokens = list(dict.fromkeys(read_lines('data/bots/karuta/tokens.txt')))
+    tokens = []
+    seen = set()
+    for line in read_lines('data/bots/karuta/tokens.txt'):
+        token, source, payload = identity.parse_token_entry(line)
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        tokens.append((token, source, payload))
     return config, tokens
 
 
@@ -82,8 +89,14 @@ async def start_accounts():
 
     total = len(tokens)
     logger.info(f'Connecting {total} account(s)')
-    for index, token_text in enumerate(tokens, 1):
-        client = KarutaClient(token=token_text, config=config, coordinator=coordinator)
+    for index, (token_text, source, payload) in enumerate(tokens, 1):
+        client = KarutaClient(
+            token=token_text,
+            config=config,
+            coordinator=coordinator,
+            client_source=source,
+            client_identity_payload=payload,
+        )
         clients.append(client)
         asyncio.create_task(run_client(client, token_text, index), name=f'karuta_account_{index}')
 
@@ -95,6 +108,11 @@ async def run_client(client, token_text, index=1):
         pass
     except discord.LoginFailure:
         logger.error(f'Account #{index} login failed: invalid token')
+    except discord.ConnectionClosed as error:
+        if error.code == 4004:
+            logger.error(f'Account #{index} gateway authentication failed (4004)')
+        else:
+            logger.error(f'Account #{index} gateway closed ({error.code}): {error.reason}')
     except Exception as error:
         logger.error(f'Account #{index} client error: {error}')
     finally:

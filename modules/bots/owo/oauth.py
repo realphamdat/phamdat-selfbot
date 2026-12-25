@@ -14,9 +14,12 @@ class CaptchaSolver:
     SCOPE = 'identify%20guilds%20email%20guilds.members.read'
     VERIFY_URL = 'https://owobot.com/api/captcha/verify'
 
-    def __init__(self, user_token, bot_id):
+    def __init__(self, user_token, bot_id, client_http=None):
         self.user_token = user_token
         self.bot_id = bot_id
+        self.client_http = client_http
+        headers_context = getattr(client_http, 'headers', None)
+        self.user_agent = getattr(headers_context, 'user_agent', None) or DiscordOAuth.default_user_agent()
 
     async def get_oauth(self):
         referer = (
@@ -30,13 +33,20 @@ class CaptchaSolver:
             scope=self.SCOPE,
             referer=referer,
             attempts=http.DEFAULT_ATTEMPTS,
+            headers_context=getattr(self.client_http, 'headers', None),
+            client_identity=getattr(self.client_http, '_client_identity', None),
         )
         if not location:
             return None
-        return await DiscordOAuth.submit_redirect(location, host='owobot.com', attempts=http.DEFAULT_ATTEMPTS)
+        return await DiscordOAuth.submit_redirect(
+            location,
+            host='owobot.com',
+            attempts=http.DEFAULT_ATTEMPTS,
+            user_agent=self.user_agent,
+        )
 
     @staticmethod
-    async def verify_captcha(oauth_session, captcha_token, attempts=http.DEFAULT_ATTEMPTS):
+    async def verify_captcha(oauth_session, captcha_token, attempts=http.DEFAULT_ATTEMPTS, user_agent=None):
         headers = {
             'Accept': 'application/json, text/plain, */*',
             'Accept-Language': 'en-US;en;q=0.8',
@@ -46,7 +56,7 @@ class CaptchaSolver:
             'Sec-Fetch-Dest': 'empty',
             'Sec-Fetch-Mode': 'cors',
             'Sec-Fetch-Site': 'same-origin',
-            'User-Agent': DiscordOAuth.DEFAULT_HEADERS['User-Agent'],
+            'User-Agent': user_agent or DiscordOAuth.default_user_agent(),
         }
         return await DiscordOAuth.post_json(
             oauth_session,
@@ -57,8 +67,8 @@ class CaptchaSolver:
         )
 
     @staticmethod
-    async def reset_hcaptcha(attempts=http.DEFAULT_ATTEMPTS):
-        headers = {'User-Agent': DiscordOAuth.DEFAULT_HEADERS['User-Agent']}
+    async def reset_hcaptcha(attempts=http.DEFAULT_ATTEMPTS, user_agent=None):
+        headers = {'User-Agent': user_agent or DiscordOAuth.default_user_agent()}
         timeout = aiohttp.ClientTimeout(total=30, connect=10)
         for attempt in range(1, attempts + 1):
             try:

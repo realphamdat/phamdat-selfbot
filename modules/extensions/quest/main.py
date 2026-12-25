@@ -8,8 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlparse
 
-import requests
-from requests.adapters import HTTPAdapter
+from curl_cffi import requests as curl_requests
 
 from modules.utils import identity
 
@@ -63,15 +62,11 @@ def read_accounts(default_source):
         seen = set()
         with open(path, encoding='utf-8-sig') as handle:
             for line in handle:
-                stripped = line.strip()
-                if not stripped or stripped.startswith('#'):
-                    continue
-                token, _, source = stripped.partition('|')
-                token = token.strip()
+                token, source, payload = identity.parse_token_entry(line, default_source)
                 if not token or token in seen:
                     continue
                 seen.add(token)
-                accounts.append((token, source.strip() or default_source))
+                accounts.append((token, source or default_source, payload))
         return accounts
     return []
 
@@ -79,19 +74,10 @@ def read_accounts(default_source):
 class DiscordAPI:
     def __init__(self, token, client_identity):
         self.identity = client_identity
-        self.session = requests.Session()
-        pool = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        self.session.mount('https://', pool)
-        self.session.mount('http://', pool)
+        self.session = curl_requests.Session(impersonate=client_identity.impersonate, default_headers=False)
         self.session.headers.update({
             'Authorization': token,
             'Content-Type': 'application/json',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'X-Discord-Locale': 'en-US',
-            'X-Discord-Timezone': 'Asia/Ho_Chi_Minh',
-            'Origin': 'https://discord.com',
-            'Referer': 'https://discord.com/channels/@me',
             **client_identity.rest_headers(),
         })
 
@@ -105,7 +91,9 @@ class DiscordAPI:
 
     def post(self, path, payload=None, **kwargs):
         self._sync_identity()
-        return self.session.post(f'{API_BASE}{path}', json=payload, timeout=15, **kwargs)
+        if payload is not None:
+            kwargs['json'] = payload
+        return self.session.post(f'{API_BASE}{path}', timeout=15, **kwargs)
 
     def delete(self, path, **kwargs):
         self._sync_identity()
@@ -281,7 +269,7 @@ class Traffic:
                 raise QuestStopped()
             try:
                 response = self.api.post(path, payload)
-            except requests.RequestException as error:
+            except (curl_requests.RequestsError, OSError) as error:
                 if attempt >= MAX_ATTEMPTS:
                     raise QuestHTTPError(0, {'message': str(error)})
                 delay = 2 ** (attempt - 1) + random.uniform(0.2, 0.8)
@@ -576,15 +564,17 @@ class QuestAutocompleter:
             )
             headers = {
                 'Content-Type': 'application/json',
+                'User-Agent': self.api.identity.user_agent,
                 'X-Auth-Token': '',
                 'X-Discord-Quest-ID': quest_id,
                 'Referer': referrer,
             }
             base_url = f'https://{application_id}.discordsays.com/.proxy/acf'
-            authorize_response = requests.post(
+            authorize_response = curl_requests.post(
                 f'{base_url}/authorize',
                 json={'code': code},
                 headers=headers,
+                impersonate=self.api.identity.impersonate,
                 timeout=15,
                 allow_redirects=False,
             )
@@ -597,10 +587,11 @@ class QuestAutocompleter:
             if not token:
                 raise ValueError('no discordsays token')
             headers['X-Auth-Token'] = token
-            progress_response = requests.post(
+            progress_response = curl_requests.post(
                 f'{base_url}/quest/progress',
                 json={'progress': task['target']},
                 headers=headers,
+                impersonate=self.api.identity.impersonate,
                 timeout=15,
                 allow_redirects=False,
             )
@@ -761,17 +752,14 @@ def main(stop_event=None):
     if not accounts:
         logger.debug('No accounts configured')
         return
-    identities = {}
-    failed_sources = set()
-    for _, source in accounts:
-        if source in identities or source in failed_sources:
-            continue
+    ready = []
+    for index, (token, source, payload) in enumerate(accounts, 1):
         try:
-            identities[source] = identity.build(source)
+            ready.append((token, identity.for_token(token, source, payload)))
+        except identity.InvalidTokenError:
+            logger.error(f'Account #{index} login failed: invalid token')
         except Exception as error:
-            logger.error(f'Client source {source!r} unavailable: {error}')
-            failed_sources.add(source)
-    ready = [(token, identities[source]) for token, source in accounts if source in identities]
+            logger.error(f'Account #{index} identity unavailable ({source!r}): {error}')
     if not ready:
         logger.error('No account with a usable client identity')
         return

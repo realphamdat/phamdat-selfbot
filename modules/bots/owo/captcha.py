@@ -221,7 +221,7 @@ class Captcha:
             return True
 
         client.logger.debug('Verifying hCaptcha token')
-        verifier = CaptchaSolver(client.token, client.owo_bot.id)
+        verifier = CaptchaSolver(client.token, client.owo_bot.id, client_http=client.http)
         oauth_session = await verifier.get_oauth()
         if not oauth_session:
             client.logger.error('Failed to establish OAuth session for hCaptcha')
@@ -231,7 +231,12 @@ class Captcha:
             return False
 
         try:
-            success = await verifier.verify_captcha(oauth_session, token, attempts=http.DEFAULT_ATTEMPTS)
+            success = await verifier.verify_captcha(
+                oauth_session,
+                token,
+                attempts=http.DEFAULT_ATTEMPTS,
+                user_agent=verifier.user_agent,
+            )
         except Exception:
             client.logger.exception('hCaptcha verification error')
             success = False
@@ -244,7 +249,7 @@ class Captcha:
 
         client.logger.warning('hCaptcha token rejected')
         if reset_on_fail and client.captcha_pending:
-            await verifier.reset_hcaptcha()
+            await verifier.reset_hcaptcha(user_agent=verifier.user_agent)
             cache.update(client.bot_name, client.user.id, {'status': 'pending', 'answer': None})
             websocket.emit('captcha_update', {'id': f'{client.bot_name}_{client.user.id}', 'bot': client.bot_name, 'action': 'failed'})
         return False

@@ -21,6 +21,8 @@ class PokeMeowClient(discord.Client):
         super().__init__(chunk_guilds_at_startup=False)
         self.token = token
         self.config = deep_merge(POKEMEOW_DEFAULT_CONFIG, config or {})
+        self.client_source = self.config.get('client_source')
+        self.client_identity_payload = self.config.get('client_identity')
         self.clients = clients
         self.bot_name = 'pokemeow'
         self.prefix = self.config['prefix']

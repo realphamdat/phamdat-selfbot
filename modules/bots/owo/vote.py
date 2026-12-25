@@ -11,7 +11,7 @@ class Vote:
         if not client.can_run():
             return True
         client.logger.debug('Voting on top.gg')
-        outcome, cooldown = await asyncio.to_thread(topgg.vote, client.BOT_ID, client.token)
+        outcome, cooldown = await asyncio.to_thread(topgg.vote, client.BOT_ID, client.token, client.client_source)
         if outcome == 'voted':
             client.logger.info(f'Voted on top.gg (next in {format_duration(cooldown)})')
             await asyncio.sleep(cooldown)

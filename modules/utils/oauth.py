@@ -1,53 +1,100 @@
 import asyncio
 
 import aiohttp
+from curl_cffi import requests as curl_requests
 
-from modules.utils import http
+from modules.utils import http, identity
 from modules.utils.logger import get_logger
 
 logger = get_logger('oauth')
 
 
-class DiscordOAuth:
-    DEFAULT_HEADERS = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/111.0',
-        'Accept': '*/*',
-        'Accept-Language': 'en-US,en;q=0.5',
-        'Accept-Encoding': 'gzip, deflate, br',
+def _build_authorize_context(token, headers_context=None, client_identity=None):
+    if headers_context is not None:
+        headers = {
+            **headers_context.client_hints,
+            'Accept': '*/*',
+            'Accept-Encoding': 'gzip, deflate, br, zstd',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Content-Type': 'application/json',
+            'Origin': 'https://discord.com',
+            'Sec-Fetch-Dest': 'empty',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Site': 'same-origin',
+            'User-Agent': headers_context.user_agent,
+            'X-Debug-Options': 'bugReporterEnabled',
+            'X-Discord-Locale': 'en-US',
+            'X-Discord-Timezone': getattr(client_identity, 'timezone', None) or identity.local_timezone(),
+            'X-Super-Properties': headers_context.encoded_super_properties,
+        }
+        cookie_header = getattr(client_identity, 'cookie_header', '')
+        if cookie_header:
+            headers['Cookie'] = cookie_header
+        return headers, headers_context.impersonate
+
+    resolved = client_identity or identity.for_token(token)
+    headers = {
+        **resolved.rest_headers(),
         'Content-Type': 'application/json',
-        'Origin': 'https://discord.com',
-        'Connection': 'keep-alive',
-        'Sec-Fetch-Dest': 'empty',
-        'Sec-Fetch-Mode': 'cors',
-        'Sec-Fetch-Site': 'same-origin',
     }
+    return headers, resolved.impersonate
+
+
+class DiscordOAuth:
+    @staticmethod
+    def default_user_agent():
+        return identity.chromium_user_agent(identity.chrome_major_version())
 
     @staticmethod
-    async def authorize(token, client_id, redirect_uri, scope, referer=None, permissions='0', attempts=http.DEFAULT_ATTEMPTS):
+    async def authorize(
+        token,
+        client_id,
+        redirect_uri,
+        scope,
+        referer=None,
+        permissions='0',
+        attempts=http.DEFAULT_ATTEMPTS,
+        headers_context=None,
+        client_identity=None,
+    ):
         url = (
             'https://discord.com/api/v9/oauth2/authorize'
             f'?response_type=code&redirect_uri={redirect_uri}&scope={scope}&client_id={client_id}'
         )
-        headers = dict(DiscordOAuth.DEFAULT_HEADERS)
+        try:
+            headers, impersonate = await asyncio.to_thread(
+                _build_authorize_context,
+                token,
+                headers_context,
+                client_identity,
+            )
+        except Exception as error:
+            logger.error(f'Authorize failed: {error}')
+            return None
+
         headers['Authorization'] = token
         headers['Referer'] = referer or f'https://discord.com/oauth2/authorize?client_id={client_id}'
-        timeout = aiohttp.ClientTimeout(total=30, connect=10)
 
         for attempt in range(1, attempts + 1):
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.post(url, headers=headers, json={'permissions': permissions, 'authorize': True}) as response:
-                        if response.status == 200:
-                            logger.debug('Authorize consent granted')
-                            return (await response.json()).get('location')
-                        if response.status in http.RETRYABLE_STATUSES and attempt < attempts:
-                            delay = 2 ** (attempt - 1)
-                            logger.warning(f'Authorize failed (HTTP {response.status}), retry {attempt}/{attempts} in {delay}s')
-                            await asyncio.sleep(delay)
-                            continue
-                        logger.error(f'Authorize failed (HTTP {response.status})')
-                        return None
-            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                async with curl_requests.AsyncSession(impersonate=impersonate, default_headers=False) as session:
+                    response = await session.post(
+                        url,
+                        headers=headers,
+                        json={'permissions': permissions, 'authorize': True},
+                        timeout=30,
+                    )
+                    if response.status_code == 200:
+                        logger.debug('Authorize consent granted')
+                        return response.json().get('location')
+                    if response.status_code in http.RETRYABLE_STATUSES and attempt < attempts:
+                        delay = 2 ** (attempt - 1)
+                        logger.warning(f'Authorize failed (HTTP {response.status_code}), retry {attempt}/{attempts} in {delay}s')
+                        await asyncio.sleep(delay)
+                        continue
+                    logger.error(f'Authorize failed (HTTP {response.status_code})')
+                    return None
+            except (curl_requests.RequestsError, OSError) as error:
                 if attempt >= attempts:
                     logger.error(f'Authorize failed after {attempts} attempts: {error}')
                     return None
@@ -60,10 +107,16 @@ class DiscordOAuth:
         return None
 
     @staticmethod
-    async def submit_redirect(location, host, referer='https://discord.com/', attempts=http.DEFAULT_ATTEMPTS):
+    async def submit_redirect(
+        location,
+        host,
+        referer='https://discord.com/',
+        attempts=http.DEFAULT_ATTEMPTS,
+        user_agent=None,
+    ):
         headers = {
             'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-            'accept-language': 'en-US,en;q=0.5',
+            'accept-language': 'en-US,en;q=0.9',
             'connection': 'keep-alive',
             'host': host,
             'referer': referer,
@@ -72,7 +125,7 @@ class DiscordOAuth:
             'sec-fetch-site': 'cross-site',
             'sec-fetch-user': '?1',
             'upgrade-insecure-requests': '1',
-            'user-agent': DiscordOAuth.DEFAULT_HEADERS['User-Agent'],
+            'user-agent': user_agent or DiscordOAuth.default_user_agent(),
         }
         timeout = aiohttp.ClientTimeout(total=30, connect=10)
 

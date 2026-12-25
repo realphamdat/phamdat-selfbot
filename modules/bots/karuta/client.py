@@ -10,11 +10,13 @@ from modules.utils.logger import format_duration, get_logger
 class KarutaClient(discord.Client):
     BOT_ID = 646937666251915264
 
-    def __init__(self, token, config, coordinator):
+    def __init__(self, token, config, coordinator, client_source=None, client_identity_payload=None):
         super().__init__(chunk_guilds_at_startup=False)
         self.token = token
         self.config = config
         self.coordinator = coordinator
+        self.client_source = client_source
+        self.client_identity_payload = client_identity_payload
         self.bot_name = 'karuta'
         self.prefix = config['prefix']
 
@@ -93,7 +95,7 @@ class KarutaClient(discord.Client):
                 if self.can_run():
                     try:
                         self.logger.debug('Voting on top.gg')
-                        outcome, cooldown = await asyncio.to_thread(topgg.vote, self.BOT_ID, self.token)
+                        outcome, cooldown = await asyncio.to_thread(topgg.vote, self.BOT_ID, self.token, self.client_source)
                         if outcome == 'voted':
                             self.logger.info(f'Voted on top.gg (next in {format_duration(cooldown)})')
                             await asyncio.sleep(cooldown)

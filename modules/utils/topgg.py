@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests as curl
 
-from modules.utils import http
+from modules.utils import http, identity
 from modules.utils.logger import format_duration, get_logger
 
 logger = get_logger('topgg')
@@ -377,11 +377,12 @@ def install_browser():
 
 
 def _user_agent():
+    major = identity.chrome_major_version()
     if os.name == 'nt':
-        return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        return f'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36'
     if sys.platform == 'darwin':
-        return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    return 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        return f'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36'
+    return f'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36'
 
 
 def _build_options(chromium_options_cls, path, profile_dir):
@@ -410,18 +411,18 @@ def _wait_url(page, text, steps):
     return False
 
 
-def _authorize_oauth(auth_url, token):
+def _authorize_oauth(auth_url, token, client_source=None):
+    try:
+        client_identity = identity.for_token(token, client_source)
+    except Exception as error:
+        logger.warning(f'Discord OAuth identity failed: {error}')
+        return None
+
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/111.0',
-        'Accept': '*/*',
-        'Accept-Language': 'en-US,en;q=0.5',
+        **client_identity.rest_headers(),
         'Content-Type': 'application/json',
-        'Origin': 'https://discord.com',
         'Referer': auth_url,
         'Authorization': token,
-        'Sec-Fetch-Dest': 'empty',
-        'Sec-Fetch-Mode': 'cors',
-        'Sec-Fetch-Site': 'same-origin',
     }
     endpoint = 'https://discord.com/api/v9/oauth2/authorize?' + urlparse(auth_url).query
 
@@ -433,7 +434,7 @@ def _authorize_oauth(auth_url, token):
                 endpoint,
                 headers=headers,
                 json={'permissions': '0', 'authorize': True},
-                impersonate='chrome',
+                impersonate=client_identity.impersonate,
                 timeout=30,
             )
             if response.status_code == 200:
@@ -457,7 +458,7 @@ def _authorize_oauth(auth_url, token):
     return None
 
 
-def _vote(bot_id, token):
+def _vote(bot_id, token, client_source=None):
     global _browser_failed
     if _browser_failed:
         return 'unavailable', 0
@@ -512,7 +513,7 @@ def _vote(bot_id, token):
             return None, 0
         logger.debug('Discord OAuth page loaded')
 
-        location = _authorize_oauth(authorize_url, token)
+        location = _authorize_oauth(authorize_url, token, client_source=client_source)
         if not location:
             return None, 0
         logger.debug('Discord OAuth consent accepted')
@@ -692,9 +693,9 @@ def _wait_confirmation(page):
     return None
 
 
-def vote(bot_id, token):
+def vote(bot_id, token, client_source=None):
     with _lock:
         if _stop.is_set():
             logger.debug('Vote skipped (stop requested)')
             return None, 0
-        return _vote(bot_id, token)
+        return _vote(bot_id, token, client_source=client_source)

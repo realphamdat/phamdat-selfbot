@@ -248,7 +248,7 @@ In gambling games, `rate` multiplies the bet after a loss and `max` resets the b
 
 | File | Format | Purpose |
 |---|---|---|
-| `tokens.txt` | `TOKEN` per line | Accounts in the Karuta pool |
+| `tokens.txt` | `TOKEN` or `TOKEN\|SOURCE` per line | Accounts in the Karuta pool |
 | `cards.txt` | `character \| series` or `series` per line | Target characters or series |
 
 **Config (`data/bots/karuta.json`)**
@@ -278,7 +278,7 @@ Rotates accounts from `tokens.txt` across `channels.txt` using lines from `asset
 
 | File | Format | Purpose |
 |---|---|---|
-| `tokens.txt` | `TOKEN` per line | Accounts in the chat pool |
+| `tokens.txt` | `TOKEN` or `TOKEN\|SOURCE` per line | Accounts in the chat pool |
 | `channels.txt` | `CHANNEL_ID` per line | Target channels |
 
 </details>
@@ -288,12 +288,13 @@ Rotates accounts from `tokens.txt` across `channels.txt` using lines from `asset
 Completes Discord platform quests (video, desktop play, stream, activity) over HTTP. Can also run standalone via `python modules/extensions/quest/main.py`.
 
 ```txt
-# TOKEN or TOKEN|SOURCE per line
+# TOKEN, TOKEN|SOURCE, or captured JSON per line
 TOKEN_A
 TOKEN_B|firefox
+TOKEN_C|discord_desktop
 ```
 
-`SOURCE` is the browser the token came from (`chrome`, `brave`, `edge`, `firefox`); lines without it fall back to `client_source` in `data/settings.json`. A token taken from a different client than the one declared gets invalidated by Discord right after login, so always declare the real source. Do not probe the token with other tools before running the bot.
+`SOURCE` is the client the token came from (`chrome`, `brave`, `edge`, `firefox`, `safari`, `opera`, `discord_desktop`, `browser`, or `auto`); lines without it fall back to `client_source` in `data/settings.json`. Mismatched sources are auto-corrected from active sessions when unambiguous to prevent invalidation.
 
 </details>
 <details>
@@ -302,9 +303,9 @@ TOKEN_B|firefox
 Votes for arbitrary bot IDs on top.gg and schedules the next run from the exact cooldown shown on the vote page.
 
 ```txt
-# 1 token + 1 bot id per line
+# 1 token (or TOKEN|SOURCE) + 1 bot id per line
 TOKEN_A 408785106942164992
-TOKEN_B 664508672713424926
+TOKEN_B|firefox 664508672713424926
 ```
 
 </details>
@@ -334,7 +335,7 @@ Global settings shared by all modules.
 | Key | Type | Default | Purpose |
 |---|---|---|---|
 | `auto_start` | Boolean | `false` | Start all configured bots and extensions automatically when `main.py` launches |
-| `client_source` | String | `"chrome"` | Client identity the tokens were taken from: `chrome`, `brave`, `edge`, `firefox`, or `discord_desktop`. Discord binds each token to the client that created it and invalidates it when the tool presents a different one, so this must match the token source |
+| `client_source` | String | `"chrome"` | Default client identity (`chrome`, `brave`, `edge`, `firefox`, `safari`, `opera`, `discord_desktop`, `browser`, or `auto`). Can also be overridden per account via `"client_source"` in OwO/PokeMeow JSON or `TOKEN\|SOURCE` in token files |
 | `cloudflared` | Boolean | `false` | Expose the web UI through a public `trycloudflare.com` link |
 | `captcha_solver.auto_open` | Boolean | `false` | Pop open pending captchas automatically on any open web UI tab so browser extensions can solve them immediately |
 | `captcha_solver.<service>` | List | `[]` | API keys for a [CAPTCHA SOLVER](#captcha-solver) provider (keys out of balance pause temporarily and resume once topped up) |

@@ -32,7 +32,7 @@ def main():
     set_socketio(socketio)
     get_websocket_handler().set_socketio(socketio)
 
-    identity.patch_discord_library(identity.load(identity.default_source()))
+    identity.patch_discord_library()
 
     bot_manager = BotManager()
     set_bot_manager(bot_manager)

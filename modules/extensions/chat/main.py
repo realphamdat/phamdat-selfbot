@@ -9,6 +9,8 @@ import time
 import discord
 import emoji
 
+from modules.utils import identity
+
 logger = logging.getLogger('chat')
 
 INVISIBLE_CHARS = ('ㅤ', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff')
@@ -57,7 +59,15 @@ def read_config_lines(*paths):
 
 
 def read_tokens():
-    return list(dict.fromkeys(read_config_lines('data/extensions/chat/tokens.txt', 'tokens.txt')))
+    entries = []
+    seen = set()
+    for line in read_config_lines('data/extensions/chat/tokens.txt', 'tokens.txt'):
+        token, source, payload = identity.parse_token_entry(line)
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        entries.append((token, source, payload))
+    return entries
 
 
 def read_channels():
@@ -116,9 +126,11 @@ class MessageDeck:
 
 
 class ChatAccount(discord.Client):
-    def __init__(self, index):
+    def __init__(self, index, client_source=None, client_identity_payload=None):
         super().__init__(chunk_guilds_at_startup=False)
         self.index = index
+        self.client_source = client_source
+        self.client_identity_payload = client_identity_payload
         self.logger = logger
         self.disabled = False
         self.ready = False
@@ -699,6 +711,7 @@ async def _await_or_stop(tasks, async_stop):
 
 
 async def _main_async(stop_event):
+    identity.patch_discord_library()
     tokens = read_tokens()
     channels = read_channels()
     if not tokens:
@@ -716,10 +729,13 @@ async def _main_async(stop_event):
     logger.info(f'Connecting {len(tokens)} account(s) across {len(channels)} channel(s)')
     async_stop = asyncio.Event()
     bridge_task = asyncio.create_task(_bridge_stop(stop_event, async_stop), name='chat_stop_bridge')
-    candidates = [ChatAccount(index) for index in range(1, len(tokens) + 1)]
+    candidates = [
+        ChatAccount(index, client_source=source, client_identity_payload=payload)
+        for index, (_, source, payload) in enumerate(tokens, 1)
+    ]
     connect_tasks = [
         asyncio.create_task(_connect_account(account, token, index), name=f'chat_account_{index}')
-        for index, (account, token) in enumerate(zip(candidates, tokens), 1)
+        for index, (account, (token, _, _)) in enumerate(zip(candidates, tokens), 1)
     ]
 
     try:
